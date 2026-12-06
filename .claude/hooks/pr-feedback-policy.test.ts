@@ -86,6 +86,14 @@ test('push は最新の指摘後に現在の HEAD で収束した場合だけ通
   expect(judgeExternalPush(third, rounds, 'a')).toBe('consult_user');
 });
 
+test('codex が使えない環境の fallback のラウンドでも、指摘後に収束すれば push を通す', () => {
+  const history = observe(newExternalReviewHistory(42), 'a', 'one', 0);
+  const other = { count: 1, sha: 'a', reviewer: 'other' as const, accepted: false };
+  const fallback = { count: 0, sha: 'a', reviewer: 'fallback' as const, accepted: false };
+  expect(judgeExternalPush(history, [other, fallback], 'a')).toBe('allow');
+  expect(judgeExternalPush(history, [fallback, other], 'a')).toBe('review_locally');
+});
+
 test('push の判定は、指摘後のラウンドのうちレビュー範囲に入るものだけを数える', () => {
   const history = observe(newExternalReviewHistory(42), 'head', 'one', 1);
   const stale = { count: 3, sha: 'merged-work', reviewer: 'other' as const, accepted: false };
