@@ -22,6 +22,8 @@ import {
   convergenceReason,
   isCheckpointDecision,
   isRoundFlag,
+  roundFlagError,
+  reviewerLabel,
   judgeCheckpoint,
   judgeRound,
   roundFromFlags,
@@ -39,9 +41,11 @@ const usage =
   `  振り返りの記録: ${command} checkpoint <${CHECKPOINT_DECISIONS.join('|')}> "<診断メモ>"\n` +
   'クラウド用証跡: ラウンド引数に --base <git-ref> --evidence <report-path> を追加。レポート全文と HEAD/base/記録のハッシュを保存（自己申告）。\n' +
   '指摘に対応し終えたラウンドだけを記録する。指摘 0 件のラウンドは 0 を渡す。\n' +
-  'codex review でレビューしたラウンドは codex を渡す（自己申告であり、hook は実行の\n' +
-  '有無を検証しない。虚偽の記録は .claude/rules/agent-work-discipline.md のツール結果の\n' +
-  '捏造にあたる）。\n' +
+  'codex review でレビューしたラウンドは codex を渡す。codex が使えない環境で、codex の代わりに\n' +
+  '別のレビュアーが最後のラウンドを行ったときは fallback を渡す（codex にログイン済みの環境では\n' +
+  '拒否する）。\n' +
+  'どちらも自己申告であり、hook は実行の有無を検証しない。虚偽の記録は\n' +
+  '.claude/rules/agent-work-discipline.md のツール結果の捏造にあたる。\n' +
   'ユーザーが残る指摘を受け入れて途中収束させる場合は accepted も渡す（このときは\n' +
   '実際の指摘件数をそのまま記録し、0 だと偽らない）。\n' +
   '対象はレビューを終えて修正をコミットした後の HEAD。未コミットの変更が残る状態で記録しない。\n' +
@@ -138,6 +142,38 @@ if (countArg === undefined || !/^\d+$/.test(countArg) || !flagArgs.every(isRound
   console.error(usage);
   process.exit(1);
 }
+/**
+ * codex review をこの環境で実行できるか。PATH にあるだけでは足りない: ツールのインストールで
+ * 入っていても、ログインしていない、あるいは Codex 自身のネットワークを切ったサンドボックスの
+ * 中では、レビューを実行できない。`codex login status` が時間内に終わらない・起動できないときは
+ * unknown を返す（使えないと決めつけて fallback を通さない）。
+ */
+function codexAvailability(): 'available' | 'unavailable' | 'unknown' {
+  if (process.env.CODEX_SANDBOX_NETWORK_DISABLED === '1') return 'unavailable';
+  const codex = Bun.which('codex');
+  if (codex === null) return 'unavailable';
+  const status = Bun.spawnSync([codex, 'login', 'status'], {
+    stdout: 'ignore',
+    stderr: 'ignore',
+    timeout: 10_000,
+  });
+  if (status.exitCode === null) return 'unknown';
+  return status.exitCode === 0 ? 'available' : 'unavailable';
+}
+
+// fallback は codex が使えない環境に限る。判定は fallback のときだけ行う（codex を起動するため）。
+const availability = flagArgs.includes('fallback') ? codexAvailability() : 'unavailable';
+if (availability === 'unknown') {
+  console.error(
+    '`codex login status` が終わらないか起動できず、codex を使えるか判定できませんでした。codex の状態を確かめてから、もう一度記録してください。',
+  );
+  process.exit(1);
+}
+const flagError = roundFlagError(flagArgs, availability === 'available');
+if (flagError !== null) {
+  console.error(flagError);
+  process.exit(1);
+}
 // 追跡ファイルの変更だけを見る。レビュー対象は `git diff origin/<default-branch>...HEAD` で、
 // 未追跡ファイルはそこに含まれないため、無関係な作業ファイルの存在では止めない。
 const status = await $`git status --porcelain --untracked-files=no`.quiet().nothrow();
@@ -168,9 +204,7 @@ if (baseRef !== undefined && evidencePath !== undefined) {
       headSha: await reviewTargetSha(),
       baseRef,
       baseSha: base.text().trim(),
-      reviewer: flagArgs.includes('codex')
-        ? 'self-declared codex or approved independent fallback'
-        : 'self-declared review',
+      reviewer: reviewerLabel(round.reviewer),
       reportText: await readFile(evidencePath, 'utf8'),
       // The rounds file keeps every record, including ones outside the review range; hash
       // the whole file as it will read after this append, as check-cloud-pr.ts does.
@@ -192,7 +226,7 @@ const converged = verdict.convergence.kind === 'converged';
 // 取り消したコミットは、そのコミットで収束を記録し直すまでゲートを通らない。
 // 祖先かどうかを確かめられない（オブジェクトが無い等）ときは、取り消して警告する。
 // ラウンドの記録より先に書くので、台帳への書き込みが失敗すればラウンドも記録されず、再実行で取り消し直せる。
-// 指摘 0 件のラウンドは、収束の条件（最後が codex）を満たさなくても指摘を示さないので取り消さない。
+// 指摘 0 件のラウンドは、収束の条件（最後が codex か fallback）を満たさなくても指摘を示さないので取り消さない。
 const tree = await workingTree();
 const [origin, branch] = await Promise.all([originRepository(tree), branchName(tree)]);
 const repo = origin ? `${origin.owner}/${origin.repo}`.toLowerCase() : null;

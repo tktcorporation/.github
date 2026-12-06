@@ -24,7 +24,7 @@ git rev-parse HEAD "origin/$default_branch"
 bun .claude/hooks/record-pr-review.ts 0 codex --base "origin/$default_branch" --evidence /tmp/final-review.txt
 ```
 
-件数・`accepted`・`codex` は実際の結果と既存ルールに従う。例の0を結果を確認せず記録しない。このラウンドで収束すると、記録用の CLI がそのHEADのSHAを収束の証跡として台帳（`claude/pr-review/attestations.jsonl`、`.claude/rules/pr-self-review.md` の「仕組み」節）に書く。`--evidence` で保存される証拠はbase/head、レポート本文とハッシュ、ラウンド記録のハッシュであり、独立実行を認証する署名ではない。
+件数・`accepted`・`codex`（codex が使えない環境で代わりのレビュアーが行ったなら `fallback`）は実際の結果と既存ルールに従う。例の0を結果を確認せず記録しない。このラウンドで収束すると、記録用の CLI がそのHEADのSHAを収束の証跡として台帳（`claude/pr-review/attestations.jsonl`、`.claude/rules/pr-self-review.md` の「仕組み」節）に書く。`--evidence` で保存される証拠はbase/head、レポート本文とハッシュ、ラウンド記録のハッシュであり、独立実行を認証する署名ではない。
 
 必要なテストを実行し、最新baseとの実マージ結果を確認する。収束を記録したHEADそのものを変更ブランチへpushしてから作成する。HEADやbaseが変わった場合は、新しい差分をレビューし直して証跡を記録する。
 
