@@ -146,6 +146,22 @@
       }
     },
     {
+      "id": "post-edit-guard",
+      "script": ".claude/hooks/post-edit-guard.ts",
+      "claude": {
+        "event": "PostToolUse",
+        "matcher": "Write|Edit"
+      },
+      "cursor": {
+        "event": "postToolUse",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      "codex": {
+        "event": "PostToolUse",
+        "matcher": "Edit|Write|apply_patch"
+      }
+    },
+    {
       "id": "post-lint",
       "script": ".claude/hooks/post-lint.ts",
       "statusMessage": "Running lint on edited file...",

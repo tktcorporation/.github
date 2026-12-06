@@ -47,6 +47,10 @@
         "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
       },
       {
+        "command": "bun .cursor/run-shared-hook.ts .claude/hooks/post-edit-guard.ts",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      {
         "command": "bun .cursor/run-shared-hook.ts .claude/hooks/post-lint.ts",
         "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
       }
