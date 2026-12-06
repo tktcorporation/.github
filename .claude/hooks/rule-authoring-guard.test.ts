@@ -6,7 +6,11 @@ import { join } from 'node:path';
 
 const LONG = 'エージェントはすべての変更でこの手順を守る。'.repeat(6);
 
-async function run(toolInput: Record<string, unknown>, files: Record<string, string> = {}) {
+async function run(
+  toolInput: Record<string, unknown>,
+  files: Record<string, string> = {},
+  overrides: Record<string, unknown> = {},
+) {
   // macOS の tmpdir は symlink 越しなので、git が返す実パスとそろえる
   const cwd = realpathSync(await mkdtemp(join(tmpdir(), 'rule-authoring-')));
   try {
@@ -17,7 +21,9 @@ async function run(toolInput: Record<string, unknown>, files: Record<string, str
     }
     const child = Bun.spawn(['bun', join(import.meta.dir, 'rule-authoring-guard.ts')], {
       cwd,
-      stdin: new Blob([JSON.stringify({ cwd, tool_name: 'Edit', tool_input: toolInput })]),
+      stdin: new Blob([
+        JSON.stringify({ cwd, tool_name: 'Edit', tool_input: toolInput, ...overrides }),
+      ]),
       stdout: 'pipe',
     });
     const stdout = await new Response(child.stdout).text();
@@ -116,6 +122,7 @@ test('CRLF の frontmatter も paths: 付きとして扱い、本文中の --- �
     content: `---\r\npaths:\r\n  - 'src/**'\r\n---\r\n${LONG}`,
   });
   expect(crlf?.permissionDecision).toBeUndefined();
+  expect(crlf?.additionalContext).toContain('静的検査');
   const fake = await run({
     file_path: '.claude/rules/new.md',
     content: `# new\n${LONG}\n\n\`\`\`\n---\npaths:\n---\n\`\`\`\n`,
@@ -145,4 +152,52 @@ test('paths: 付きのルールや skill を新しく作るときは止めずに
 
 test('対象外のファイルは何もしない', async () => {
   expect(await run({ file_path: 'README.md', content: LONG })).toBeNull();
+});
+
+test('宣言として数えるのは enforcement: 3 の閉じたコメントだけ', async () => {
+  for (const declaration of ['<!-- enforcement: 1 -->', '<!-- enforcement: 3']) {
+    const output = await run(
+      { file_path: 'CLAUDE.md', old_string: '# a', new_string: `# a\n${declaration}\n${LONG}` },
+      { 'CLAUDE.md': '# a\n' },
+    );
+    expect(output?.permissionDecision).toBe('deny');
+  }
+});
+
+test('edits（複数の置換）は置換ごとの増えた量を合計する', async () => {
+  const output = await run(
+    {
+      file_path: 'CLAUDE.md',
+      edits: [
+        { old_string: '# a', new_string: `# a\n${LONG.slice(0, 50)}` },
+        { old_string: '# b', new_string: `# b\n${LONG.slice(0, 50)}` },
+      ],
+    },
+    { 'CLAUDE.md': '# a\n# b\n' },
+  );
+  expect(output?.permissionDecision).toBe('deny');
+});
+
+test('CLAUDE.md を新しく作るとき（/init 等）は止めずに問いを添える', async () => {
+  const output = await run({ file_path: 'CLAUDE.md', content: `# project\n${LONG}` });
+  expect(output?.permissionDecision).toBeUndefined();
+  expect(output?.additionalContext).toContain('常時読み込まれる文章');
+});
+
+test('BOM 付きの frontmatter も paths: 付きとして扱う', async () => {
+  const scoped = `\uFEFF---\npaths:\n  - 'src/**'\n---\n# r\n`;
+  const output = await run(
+    { file_path: '.claude/rules/r.md', old_string: '# r', new_string: `# r\n${LONG}` },
+    { '.claude/rules/r.md': scoped },
+  );
+  expect(output).toBeNull();
+});
+
+test('cwd が文字列でないときは、プロセスの現在地から辿って判定する（落ちない）', async () => {
+  const output = await run(
+    { file_path: 'CLAUDE.md', old_string: '# a', new_string: `# a\n${LONG}` },
+    { 'CLAUDE.md': '# a\n' },
+    { cwd: 42 },
+  );
+  expect(output?.permissionDecision).toBe('deny');
 });
