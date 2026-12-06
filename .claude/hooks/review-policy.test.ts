@@ -10,6 +10,8 @@ import {
   judgeConvergence,
   judgeRound,
   parseEntries,
+  reviewerLabel,
+  roundFlagError,
   roundFromFlags,
 } from './review-policy.ts';
 import type { Entry, Round } from './review-policy.ts';
@@ -129,9 +131,22 @@ describe('judgeConvergence', () => {
     expect(judgeConvergence(codexRounds(3, 0), head)).toEqual({ kind: 'stale_sha' });
   });
 
-  test('最後のラウンドが codex でなければ収束しない', () => {
+  test('最後のラウンドが codex でも fallback でもなければ収束しない', () => {
     const rounds = [roundOf(3), roundOf(0, { reviewer: 'other' })];
-    expect(judgeConvergence(rounds, sha)).toEqual({ kind: 'not_codex' });
+    expect(judgeConvergence(rounds, sha)).toEqual({ kind: 'not_final_reviewer' });
+  });
+
+  test('最後のラウンドが fallback で現在の HEAD に対して 0 件なら収束する', () => {
+    const rounds = [roundOf(3, { reviewer: 'other' }), roundOf(0, { reviewer: 'fallback' })];
+    expect(judgeConvergence(rounds, sha)).toEqual({ kind: 'converged' });
+  });
+
+  test('最後の fallback のラウンドは、指摘が残っていても accepted なら収束する', () => {
+    const last = roundOf(2, { reviewer: 'fallback' });
+    expect(judgeConvergence([roundOf(3), last], sha)).toEqual({ kind: 'findings_left' });
+    expect(judgeConvergence([roundOf(3), { ...last, accepted: true }], sha)).toEqual({
+      kind: 'converged',
+    });
   });
 
   test('指摘が残っていれば収束しない。accepted なら残っていても収束する', () => {
@@ -253,6 +268,7 @@ describe('記録形式', () => {
     const entries: Entry[] = [
       round(5),
       { kind: 'round', round: roundOf(2, { reviewer: 'other', accepted: true }) },
+      { kind: 'round', round: roundOf(0, { reviewer: 'fallback' }) },
       { kind: 'checkpoint', decision: 'replan', sha, note },
     ];
     expect(parseEntries(formatEntries(entries))).toEqual(entries);
@@ -272,6 +288,7 @@ describe('記録形式', () => {
       { kind: 'round', round: roundOf(2, { accepted: true }) },
     ]);
     expect(parseEntries(`2 ${sha} unknown\n`)).toEqual([]);
+    expect(roundFromFlags(0, sha, ['fallback'])).toEqual(roundOf(0, { reviewer: 'fallback' }));
   });
 
   test('64 桁の SHA（SHA-256）の行も読める', () => {
@@ -284,5 +301,30 @@ describe('記録形式', () => {
 
   test('未知の決定を持つ行は読み飛ばす', () => {
     expect(parseEntries(`checkpoint skip ${sha} ${note}\n`)).toEqual([]);
+  });
+});
+
+describe('roundFlagError', () => {
+  test('codex と fallback は同時に渡せない', () => {
+    expect(roundFlagError(['codex', 'fallback'], false)).toContain('同時に渡せません');
+  });
+
+  test('codex が使える環境では fallback を受け付けない', () => {
+    expect(roundFlagError(['fallback'], true)).toContain('codex が使えます');
+  });
+
+  test('codex が使えない環境の fallback と、codex のラウンドは受け付ける', () => {
+    expect(roundFlagError(['fallback', 'accepted'], false)).toBeNull();
+    expect(roundFlagError(['codex'], true)).toBeNull();
+    expect(roundFlagError(['codex'], false)).toBeNull();
+    expect(roundFlagError([], true)).toBeNull();
+  });
+});
+
+describe('reviewerLabel', () => {
+  test('証拠に残すレビュアー名は、codex・fallback・通常のラウンドで分かれる', () => {
+    expect(reviewerLabel('codex')).toBe('self-declared codex');
+    expect(reviewerLabel('fallback')).toContain('fallback');
+    expect(reviewerLabel('other')).toBe('self-declared review');
   });
 });
