@@ -4,7 +4,12 @@
  *
  * PostToolUse は実行後の通知専用（block できない）なので、pre-bash-guard.ts のように最初の非ゼロ終了で
  * 打ち切らない。子が複数とも additionalContext を返すと JSON が連結されて壊れるため、ここで集約する。
- * 子の契約は「JSON を 1 個だけ標準出力に書くか、何も書かない」。それ以外の出力は無視する。
+ * 子の契約:
+ * - 標準入力にフックの入力（ツールの入力・cwd 等）がそのまま渡る
+ * - 標準出力に `hookSpecificOutput.additionalContext` を持つ JSON を 1 個だけ書くか、何も書かない。それ以外の出力は無視する
+ * - 子の cwd はプロジェクトディレクトリ（CLAUDE_PROJECT_DIR）で、編集中の worktree とは限らない。
+ *   対象のファイルや作業ツリーは入力の file_path・cwd から解く
+ * - 0 以外で終わった子は、その旨を警告として additionalContext に添える（壊れた子に気づけるように）
  */
 import { Glob } from 'bun';
 import { join } from 'node:path';
@@ -27,7 +32,8 @@ export async function runProjectPostHooks(directory: string): Promise<void> {
       stderr: 'inherit',
     });
     const out = (await new Response(child.stdout).text()).trim();
-    await child.exited;
+    const status = await child.exited;
+    if (status !== 0) notes.push(`WARNING: ${path} が終了コード ${status} で終わりました`);
     if (!out) continue;
     try {
       const context = JSON.parse(out)?.hookSpecificOutput?.additionalContext;
