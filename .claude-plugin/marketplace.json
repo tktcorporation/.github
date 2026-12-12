@@ -8,7 +8,7 @@
     {
       "name": "repo-hooks",
       "source": "./claude-plugins/repo-hooks",
-      "description": "Runs a repository's own .claude/settings.json hooks in sessions that do not load them, such as project cloud threads."
+      "description": "Runs the hooks distributed from tktcorporation/.github inside the repository that declares them, in sessions that do not load its .claude/settings.json, such as project cloud threads."
     }
   ]
 }

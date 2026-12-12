@@ -1,6 +1,8 @@
 {
   "name": "repo-hooks",
-  "version": "0.1.0",
-  "description": "Runs the hooks in a repository's .claude/settings.json from sessions that do not load them, such as project cloud threads.",
-  "author": { "name": "tktcorporation" }
+  "version": "0.2.0",
+  "description": "Runs the repository hooks distributed from tktcorporation/.github inside the repository that declares them, in sessions that do not load its .claude/settings.json, such as project cloud threads.",
+  "author": {
+    "name": "tktcorporation"
+  }
 }
