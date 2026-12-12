@@ -27,6 +27,18 @@ jobs:
       - name: Validate ziku.jsonc
         run: node scripts/validate-jsonc.mjs
 
+      - name: Test Claude Code plugins
+        # node --test はテストが 1 つも見つからなくても成功するので、見つからないときは失敗させる。
+        shell: bash
+        run: |
+          files=(claude-plugins/*/scripts/*.test.mjs)
+          if [ ! -e "${files[0]}" ]; then echo "::error::No plugin tests found"; exit 1; fi
+          node --test "${files[@]}"
+
+      - name: Check generated plugin hooks
+        # repo-hooks の hooks.json は .claude/settings.json から生成する。手で直したり生成し忘れたりしたら落とす。
+        run: node claude-plugins/repo-hooks/scripts/generate-hooks.mjs --check
+
       - uses: oven-sh/setup-bun@v2
 
       - name: Install hook dependencies
