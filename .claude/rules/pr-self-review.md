@@ -79,10 +79,10 @@ bun "$CLAUDE_PROJECT_DIR"/.claude/hooks/record-pr-review.ts <指摘件数> [code
 
 対応していない指摘があるラウンドは記録しない。件数は「レビュアーが挙げた件数」で、直さないと決めた指摘も含める。
 
-一定のラウンドごとに振り返りが必要になり、済ませるまで、収束しないラウンドを記録できない。振り返りでは、指摘件数が下がっていても、指摘の中身を分類し、レビューが続く原因と別の解決策を確認して診断メモに記録する。指摘件数が最良値を更新していない停滞、またはレビューの長期化では、全ラウンドの共通原因と設計・要件・進め方の案を比較し、ユーザーと採る方針を決めて `asked` を記録する。停滞していない定期的な振り返りでは `continue` または `replan` を選べる。振り返りの間隔とレビューの長期化は、直近の収束（証跡を書いたラウンド）より後のラウンドだけで数えるので、PR 作成後の外部指摘への対応は数え直しから始まる。間隔と閾値は `.claude/hooks/review-policy.ts` が定め、手順は `pr-review-loop` の「振り返り」にある。
+一定のラウンドごとに振り返りが必要になり、済ませるまで、収束しないラウンドを記録できない。振り返りでは、指摘件数が下がっていても、指摘の中身を分類し、レビューが続く原因と別の解決策を確認して診断メモに記録する。停滞（件数が最良値を更新しない）と長期化では `continue` は通らず、`rethink-before-asking` の記録を `--deliberation` で渡し、結論が `proceed` なら `replan`、`ask` なら聞いてから `asked` を記録する。`asked` は常に記録を要し、他の振り返りは `continue` か `replan` を選べる。振り返りの間隔とレビューの長期化は、直近の収束（証跡を書いたラウンド）より後のラウンドだけで数えるので、PR 作成後の外部指摘への対応は数え直しから始まる。間隔と閾値は `.claude/hooks/review-policy.ts` が定め、手順は `pr-review-loop` の「振り返り」にある。
 
 ```bash
-bun "$CLAUDE_PROJECT_DIR"/.claude/hooks/record-pr-review.ts checkpoint <continue|replan|asked> "<診断メモ>"
+bun "$CLAUDE_PROJECT_DIR"/.claude/hooks/record-pr-review.ts checkpoint <continue|replan|asked> [--deliberation <見直しの記録>] "<診断メモ>"
 ```
 
 `asked` も `codex`・`fallback` と同じく自己申告で、hook はユーザーへ確認したかを検証できない。

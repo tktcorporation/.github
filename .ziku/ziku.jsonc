@@ -29,6 +29,7 @@
     ".claude/skills/data-driven-prd",
     ".claude/skills/pr-deep-review",
     ".claude/skills/pr-review-loop",
+    ".claude/skills/rethink-before-asking",
     ".claude/skills/structured-doc-writing",
     ".config/docs-lifecycle.json",
     "scripts/docs-lifecycle",
