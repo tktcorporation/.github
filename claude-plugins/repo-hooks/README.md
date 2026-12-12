@@ -23,22 +23,27 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 - `onFailure: "block"` の枠は、`onFailure: "block"` を持つ hook を受け持つ。枠自身にも `onFailure: "block"` が
   付いているので、子の失敗（0・2 以外の exit、timeout、壊れた JSON）は Claude Code が止める。
 - 残りの枠は、`async`・`asyncRewake` の hook を起動し、飛ばした hook・読めない設定・動かさなかった理由を
-  `systemMessage` で知らせる（同じ知らせは同じセッションで 1 回だけ）。枠より多くの hook が 1 つのイベントに
-  当たったときは、溢れた分を知らせ、PreToolUse と PermissionRequest では止める。
+  `systemMessage` で知らせる（同じ知らせは同じセッションで 1 回だけ）。動かせなかった hook のうち失敗したら
+  止めるべきもの（枠より多くて溢れた hook と、飛ばした `onFailure: "block"` の hook）があれば、PreToolUse と
+  PermissionRequest では止め、ほかのイベントでは知らせる。
 - Bash の matcher だけで Monitor のコマンドに当たった hook は、Claude Code と同じく Bash の呼び出しとして
-  入力を受け取り、その許可と `updatedInput` は使わない（枠が出力から除く）。
-- 子の hook は、リポジトリを `CLAUDE_PROJECT_DIR` にし、`cwd`（リポジトリの外ならリポジトリ）を作業ディレクトリに
-  して実行する。timeout は hook ごとの値（570 秒が上限。枠の 600 秒より先に切るため）で子を孫プロセスごと止め、
-  失敗として返す。枠が止められたときも、子を孫プロセスごと止める。
+  入力を受け取り、その許可と `updatedInput` は使わない（枠が出力を受け取って除く。子が終わった後も出力を
+  握ったプロセスが残れば最大 10 秒待ち、それまでの出力を使う）。
+- 子の hook は、リポジトリを `CLAUDE_PROJECT_DIR` にして実行する。入力の `cwd` は書き換えず（hook がコマンドの
+  相対パスを `cwd` から解決するため）、作業ディレクトリは `cwd`（リポジトリの外ならリポジトリの最上位）にする。
+- timeout は hook ごとの値（570 秒が上限。枠の 600 秒より先に切るため）で測り、子を孫プロセスごと止めて失敗として
+  返す。Claude Code は timeout した hook の出力を捨てるが、枠は子の出力をそのまま流しているので、子が先に書いた
+  JSON の後ろに JSON でない行を足し、出力全体が JSON として効かないようにする。枠が SIGTERM などで止められた
+  ときも子を孫プロセスごと止める（SIGKILL で止められたときは止められない）。
 - 何を動かしたかは `${CLAUDE_PLUGIN_DATA}/bridge.log` に 1 行ずつ残る（発火の確認用）。
 
 ### 対象のリポジトリ
 
-- ツールが触るファイル、Bash の先頭の `cd` と `git -C` の行き先（相対パス・`~`・`$HOME` も解決する）、`cwd` の順に
+- `cwd`、ツールが触るファイル、Bash の先頭の `cd` と `git -C` の行き先（相対パス・`~`・`$HOME` も解決する）の順に
   探し、最初に当たった、設定を持ち下の owner に当たる git リポジトリにする。サブモジュールがそうでなければ、親へ
-  たどってそうなるリポジトリにする（設定を持つサードパーティのサブモジュールでは親の hooks が動く）。設定の無い
-  リポジトリや許可していないリポジトリを触っても、`cwd` のリポジトリの hooks が動く（Claude Code もセッションを
-  始めたディレクトリの設定で動く）。Bash では先頭の環境変数の代入・`env`・`timeout` などのラッパー・括弧を
+  たどってそうなるリポジトリにする（設定を持つサードパーティのサブモジュールでは親の hooks が動く）。`cwd` が
+  そうしたリポジトリの中なら、別のリポジトリを触っても `cwd` のリポジトリの hooks が動く（Claude Code もセッションの
+  ディレクトリの設定で動く）。Bash では先頭の環境変数の代入・`env`・`timeout` などのラッパー・括弧を
   読み飛ばすが、`;`・`&&` の後ろの `cd`・`git -C` は見ないので、無害な `git -C` を前に付けても対象は変わらない。
   どれにも当たらなければ、`cwd` の直下で `.claude/settings.json`（か `settings.local.json`）を持ち、下の owner に
   当たるリポジトリがちょうど 1 つならそれにする。それでも決まらなければ、コマンドの途中の `cd`・`git -C` の
@@ -46,10 +51,14 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 - 実行するのは、`origin` が `github.com/tktcorporation/` か、クラウド環境の git の中継（`localhost` の
   `/git/tktcorporation/`）のリポジトリだけ（owner は `REPO_HOOKS_BRIDGE_OWNERS` で変えられる）。
 - hooks はチェックアウト中の作業ツリーの設定から読む。フォークからの PR のブランチの hooks を誰の確認も無く
-  動かさないよう、origin のブランチに無いコミットのうち、origin 以外から取り込んだものが HEAD にあれば動かさず
-  知らせる。origin 以外の ref（`refs/remotes/<origin 以外>/*`・`refs/pull/*`）と `FETCH_HEAD` に載っている
-  コミット、`refs/pull/*` か origin 以外のリモートを追うブランチがこれに当たる。手元で作って未 push のコミットは
-  動かす（push 前の検査を止めないため）。
+  動かさないよう、origin のブランチに無いコミットのうち、ほかから取り込んだものが HEAD にあれば動かさず知らせる。
+  - origin のブランチとは、origin と同じ GitHub リポジトリを指すリモート（URL の書き方は問わない）の fetch の
+    refspec が `refs/heads/` から写す先の ref と、`FETCH_HEAD` のうちそのリポジトリのブランチ・タグの行。
+    GitHub ではリポジトリへ書き込める人しかブランチを置けない。
+  - 信頼しないのは、それ以外の `refs/remotes/*`・`refs/pull/*`（`refs/pull/*/head` を `refs/remotes/origin/pr/*` へ
+    写すような、同じリモートの別の写し方も含む）と `FETCH_HEAD` のほかの行に載っているコミット、`refs/pull/*` か
+    別のリポジトリのリモートを追うブランチ。
+  - 手元で作って未 push のコミットは動かす（push 前の検査を止めないため）。git が履歴を読めなければ動かさない。
 - セッションをそのリポジトリ（かその worktree の本体）で始めたときは、Claude Code 自身が hooks を
   動かすので何もしない。
 
@@ -67,13 +76,20 @@ SubagentStart、SubagentStop、Stop、StopFailure、PreCompact、PostCompact）�
 - `async` の hook は起動するだけで、出力（`additionalContext`・`systemMessage`）は Claude に届かない。
   `asyncRewake` も `async` と同じに扱い、終わっても Claude を起こさない。
 - 1 つのイベントに当たる hook が枠（普通 6・`onFailure: "block"` 2）より多いと、溢れた分は動かない。
-- エラーの表示は、リポジトリの hook の名前ではなく枠（`bridge.mjs plain 0` など）の名前になる。
+- `onFailure: "block"` の枠は、枠そのものが動けない（node が無い、スクリプトが読めないなど）ときも失敗として
+  止める。そのときは、リポジトリに `onFailure: "block"` の hook が無くても、中継する全イベントが止まる。
+- プラグインの hook として動くので、UserPromptSubmit・Stop・SubagentStop で stdout が空、stderr に
+  `No such file` か `can't open` を含む exit 2 は、Claude Code がスクリプトの欠落とみなして止めない。
+- エラーの表示は、リポジトリの hook の名前ではなく枠（`bridge.mjs plain 0` など）の名前で、`[plugin:repo-hooks]` が
+  付く。リポジトリの hook の `statusMessage` は表示されない。
+- 各枠は割り当てを別々に計算する。イベントの途中で設定やチェックアウトが変わると、枠ごとに違う割り当てになりうる。
 - 割り当ての計算そのもの（設定の読み込みなど）が例外で落ちたときは、どの枠も hook を動かさずに通し、残りの枠が
   知らせる（中継の不具合で全ツールを止めないため）。
 - 取り込んだコミットの見分けは手元の git の記録による。取り込んだ後に `FETCH_HEAD` が上書きされた、パッチを
   当てた、作業ツリーに直接書いた、などの場合は見分けられない。
-- 対象のリポジトリはツールの入力のパスか `cwd` で決めるので、パスを持たないツール（MCP など）の hook は、
-  `cwd` の直下に許可した owner のリポジトリが 2 つ以上あると動かない。
+- 対象のリポジトリはツールの入力のパスか `cwd` で決める。`cwd` がリポジトリの外で、その直下に許可した owner の
+  リポジトリが 2 つ以上あると、パスを持たないツール（MCP など）と、ツールに結び付かないイベント（SessionStart・
+  UserPromptSubmit・Stop など）の hook は動かない。
 - `/cd` でリポジトリへ移ったセッションでは、Claude Code 自身もリポジトリの hooks を読むので二重に動きうる。
 - 1 回のイベントごとに 9 つの node のプロセスが起動する。
 

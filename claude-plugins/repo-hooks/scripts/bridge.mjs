@@ -157,10 +157,10 @@ function shellPath(match, cwd, home) {
 }
 
 /**
- * イベントの対象になるリポジトリの最上位ディレクトリを決める。ツールが触るパス、Bash の先頭の cd・git -C の行き先、
- * 入力の cwd の順に見て、最初に設定を持つ許可した owner の git リポジトリに当たったものを使う。設定の無いリポジトリや
- * 許可していないリポジトリへ cd しても、セッションの cwd のリポジトリの hooks は動く（Claude Code もセッションを
- * 始めたディレクトリの設定で動く）。先頭以外の cd・git -C は見ない（無害な git -C を前に付けてゲートを外せないように）。
+ * イベントの対象になるリポジトリの最上位ディレクトリを決める。入力の cwd、ツールが触るパス、Bash の先頭の cd・git -C の
+ * 行き先の順に見て、最初に設定を持つ許可した owner の git リポジトリに当たったものを使う。cwd がそうしたリポジトリの中なら、
+ * 別のリポジトリを触るときも cwd のリポジトリの hooks を動かす（Claude Code もセッションのディレクトリの設定で動く）。
+ * 先頭以外の cd・git -C は見ない（無害な git -C を前に付けてゲートを外せないように）。
  * どれも git リポジトリでなければ、cwd の直下で設定を持ち許可した owner の git リポジトリがちょうど 1 つならそれを使う
  * （スレッドは /home/user で始まり、リポジトリはその直下に置かれるため）。
  */
@@ -168,12 +168,12 @@ export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.e
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
   const command = typeof toolInput.command === 'string' ? toolInput.command : '';
   const candidates = [
+    input?.cwd,
     toolInput.file_path,
     toolInput.notebook_path,
     toolInput.path,
     shellPath(LEADING_CD.exec(command), input?.cwd, home),
     shellPath(GIT_DASH_C.exec(command), input?.cwd, home),
-    input?.cwd,
   ];
   for (const candidate of candidates) {
     const root = toplevelOf(candidate);
@@ -204,13 +204,14 @@ export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.e
 }
 
 /**
- * リモートの URL から GitHub の owner を取り出す。github.com か、クラウド環境の git の中継
- * （localhost の `/git/<owner>/<repo>`）だけを認め、それ以外は null。
+ * リモートの URL から GitHub の `owner/repo` を取り出す（小文字、末尾の .git は除く）。github.com か、
+ * クラウド環境の git の中継（localhost の `/git/<owner>/<repo>` か `/git/github.com/<owner>/<repo>`）だけを認め、それ以外は null。
  */
-export function ownerOfRemote(url) {
+export function repoOfRemote(url) {
   if (typeof url !== 'string') return null;
-  const scp = /^[\w.-]+@github\.com:([^/]+)\/[^/]+$/.exec(url.trim());
-  if (scp) return scp[1];
+  const tidy = (owner, repo) => (owner && repo ? `${owner}/${repo.replace(/\.git$/, '')}`.toLowerCase() : null);
+  const scp = /^[\w.-]+@github\.com:([^/]+)\/([^/]+?)\/?$/.exec(url.trim());
+  if (scp) return tidy(scp[1], scp[2]);
   let parsed;
   try {
     parsed = new URL(url.trim());
@@ -218,11 +219,17 @@ export function ownerOfRemote(url) {
     return null;
   }
   const segments = parsed.pathname.split('/').filter(Boolean);
-  if (parsed.hostname.toLowerCase() === 'github.com') return segments.length >= 2 ? segments[0] : null;
-  if (['127.0.0.1', 'localhost'].includes(parsed.hostname) && segments[0] === 'git' && segments.length >= 3) {
-    return segments[1];
+  if (parsed.hostname.toLowerCase() === 'github.com') return segments.length >= 2 ? tidy(segments[0], segments[1]) : null;
+  if (['127.0.0.1', 'localhost'].includes(parsed.hostname) && segments[0] === 'git') {
+    const rest = segments[1]?.toLowerCase() === 'github.com' ? segments.slice(2) : segments.slice(1);
+    return rest.length >= 2 ? tidy(rest[0], rest[1]) : null;
   }
   return null;
+}
+
+/** リモートの URL から GitHub の owner を取り出す。認めない URL なら null。 */
+export function ownerOfRemote(url) {
+  return repoOfRemote(url)?.split('/')[0] ?? null;
 }
 
 /** リポジトリの origin が許可した owner のものか。手元の git の設定だけで判定する。 */
@@ -298,7 +305,9 @@ export function selectEntries(hooks, input) {
   const field = MATCH_FIELD[event];
   const value = field ? input?.[field] : undefined;
   // Bash の matcher は PreToolUse と PermissionRequest で Monitor のコマンドにも効く。
-  const alsoBash = value === 'Monitor' && (event === 'PreToolUse' || event === 'PermissionRequest');
+  // WebSocket の監視（コマンドが無い）には Bash の matcher は効かない。
+  const alsoBash =
+    value === 'Monitor' && (event === 'PreToolUse' || event === 'PermissionRequest') && typeof input?.tool_input?.command === 'string';
   const seen = new Set();
   const entries = groups
     .flatMap((group) => {
@@ -383,41 +392,89 @@ export const BLOCK_SLOTS = 2;
 /** 枠の種類。hooks.json の引数と同じ名前。 */
 export const SLOT_KINDS = ['plain', 'block', 'rest'];
 
+/** git に標準入力を渡して実行する。失敗したら null。 */
+function gitWithInput(dir, args, input) {
+  const result = spawnSync('git', ['-C', dir, ...args], { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return result.status === 0 ? result.stdout : null;
+}
+
+/** `*` を 1 つまで含む ref の型を正規表現にする。 */
+function refPattern(text) {
+  const escaped = text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${escaped.replace('*', '.+')}$`);
+}
+
+/**
+ * origin と同じ GitHub リポジトリを指すリモートの名前。clone の URL の書き方（https・ssh・クラウドの中継）が違っても
+ * 同じリポジトリなら同じものとして扱う。
+ */
+function originRemotes(root) {
+  const originRepo = repoOfRemote(git(root, ['remote', 'get-url', 'origin']));
+  const names = (git(root, ['remote']) ?? '').split('\n').filter(Boolean);
+  return {
+    originRepo,
+    names: names.filter((name) => name === 'origin' || (originRepo && repoOfRemote(git(root, ['remote', 'get-url', name])) === originRepo)),
+  };
+}
+
 /**
  * リポジトリの外から来たコミットが HEAD にあれば、その理由を返す。無ければ null。
- * origin のブランチに無いコミットのうち、origin 以外から取り込んだもの（フォークの PR のブランチ）が
+ * origin のブランチに無いコミットのうち、origin のブランチ以外から取り込んだもの（フォークの PR のブランチ）が
  * HEAD にあると、そのコミットの .claude/settings.json の hooks を誰の確認も無く動かすことになるため。
- * セッションの中で作って未 push のコミットはどこからも取り込んでいないので、動かす。
+ * origin のブランチとは、origin と同じリポジトリを指すリモートの fetch の refspec が refs/heads/ から写す先の ref で、
+ * GitHub ではリポジトリへ書き込める人しか置けない。同じリモートでも refs/pull/ などを写した ref はフォークの
+ * コミットを含むので信頼しない。セッションの中で作って未 push のコミットはどこからも取り込んでいないので、動かす。
  */
 export function untrustedReason(root) {
   const head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']);
   if (!head) return null;
+  const { originRepo, names } = originRemotes(root);
   const branch = git(root, ['symbolic-ref', '-q', '--short', 'HEAD']);
   if (branch) {
     const merge = git(root, ['config', '--get', `branch.${branch}.merge`]);
     if (merge?.startsWith('refs/pull/')) return `the branch ${branch} tracks ${merge}`;
     const remote = git(root, ['config', '--get', `branch.${branch}.remote`]);
-    if (remote && remote !== 'origin' && remote !== '.') return `the branch ${branch} tracks ${remote}, not origin`;
+    if (remote && remote !== '.' && !names.includes(remote)) return `the branch ${branch} tracks ${remote}, which is not origin`;
   }
-  const localOnly = (ref) => (git(root, ['rev-list', ref, '--not', '--remotes=origin']) ?? '').split('\n').filter(Boolean);
-  const unpushed = new Set(localOnly(head));
-  if (unpushed.size === 0) return null;
-  const refs = (git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/pull']) ?? '')
-    .split('\n')
-    .filter((ref) => ref && !ref.startsWith('refs/remotes/origin/'));
+  // 各リモートの fetch の refspec を、写す先の ref の型と、信頼できる写し方か（origin のリポジトリの refs/heads/ から）に分ける。
+  const remotes = (git(root, ['remote']) ?? '').split('\n').filter(Boolean);
+  const mappings = remotes.flatMap((name) =>
+    (git(root, ['config', '--get-all', `remote.${name}.fetch`]) ?? '')
+      .split('\n')
+      .map((spec) => /^\+?([^:]*):(refs\/[^:]+)$/.exec(spec.trim()))
+      .filter(Boolean)
+      .map(([, source, destination]) => ({ pattern: refPattern(destination), trusted: names.includes(name) && source.startsWith('refs/heads/') })),
+  );
+  const refs = (git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/pull']) ?? '').split('\n').filter(Boolean);
+  // 信頼できない写し方でも同じ ref に届くなら（refs/pull/*/head を refs/remotes/origin/pr/* へ写すなど）信頼しない。
+  const trusted = refs.filter((ref) => {
+    const hits = mappings.filter((mapping) => mapping.pattern.test(ref));
+    return hits.length > 0 && hits.every((mapping) => mapping.trusted);
+  });
+  const outside = refs.filter((ref) => !trusted.includes(ref));
+  // FETCH_HEAD は refspec を通さずに取り込んだ先頭も持つ。origin のブランチとタグだけを信頼する。
   const fetchHead = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'FETCH_HEAD']);
   if (fetchHead && existsSync(fetchHead)) {
     for (const line of readFileSync(fetchHead, 'utf8').split('\n')) {
-      const sha = /^([0-9a-f]{40,64})\s/.exec(line)?.[1];
-      if (sha) refs.push(sha);
+      const fields = /^([0-9a-f]{40,64})\t[^\t]*\t(.*)$/.exec(line);
+      if (!fields) continue;
+      const source = /^(?:branch|tag) '[^']*' of (.+)$/.exec(fields[2].trim());
+      if (source && originRepo && repoOfRemote(source[1]) === originRepo) trusted.push(fields[1]);
+      else outside.push(fields[1]);
     }
   }
-  for (const ref of refs) {
-    if (localOnly(ref).some((commit) => unpushed.has(commit))) {
-      return `HEAD has commits fetched from ${ref.startsWith('refs/') ? ref : `${ref.slice(0, 12)} (FETCH_HEAD)`}, which are not on origin`;
-    }
-  }
-  return null;
+  const not = trusted.map((ref) => `^${ref}`).join('\n');
+  // 取り込み後に消えたオブジェクトは無いものとして扱う。確かめられないときは動かさない。
+  const unpushedList = gitWithInput(root, ['rev-list', '--ignore-missing', '--stdin', head], `${not}\n`);
+  if (unpushedList === null) return 'git could not list the commits of HEAD';
+  const unpushed = new Set(unpushedList.split('\n').filter(Boolean));
+  if (unpushed.size === 0 || outside.length === 0) return null;
+  const outsideList = gitWithInput(root, ['rev-list', '--ignore-missing', '--stdin'], `${outside.join('\n')}\n${not}\n`);
+  if (outsideList === null) return 'git could not list the fetched commits';
+  const fromOutside = outsideList.split('\n').filter(Boolean);
+  if (!fromOutside.some((commit) => unpushed.has(commit))) return null;
+  const named = outside.slice(0, 3).map((ref) => (ref.startsWith('refs/') ? ref : `${ref.slice(0, 12)} (FETCH_HEAD)`));
+  return `HEAD has commits that are not on origin's branches and were fetched from elsewhere (one of ${named.join(', ')}${outside.length > 3 ? ', …' : ''})`;
 }
 
 function shortLabel(entry) {
@@ -435,7 +492,7 @@ function ownersFrom(env) {
  */
 export function planEvent(input, env = process.env) {
   const event = input?.hook_event_name;
-  const empty = { event, root: null, plain: [], block: [], background: [], notices: [], overflow: [] };
+  const empty = { event, root: null, plain: [], block: [], background: [], notices: [], unrun: [] };
   const owners = ownersFrom(env);
   const root = resolveRepoRoot(input, owners, env.HOME ?? process.env.HOME);
   if (!root) return { ...empty, skip: 'no-repo' };
@@ -448,21 +505,27 @@ export function planEvent(input, env = process.env) {
   if (reason) {
     return { ...empty, root, skip: 'untrusted', notices: [`repo-hooks did not run the hooks of ${root}: ${reason}. Check the hooks before running them yourself.`] };
   }
-  const forwarded = typeof input.cwd === 'string' && isInside(input.cwd, root) ? input : { ...input, cwd: root };
+  // 入力の cwd は書き換えない（hook がコマンドの相対パスを cwd から解決するため）。hook を動かす場所だけ、
+  // cwd がリポジトリの外ならリポジトリの最上位にする（相対パスで書かれた hook のコマンドを見つけられるように）。
+  const cwd = typeof input.cwd === 'string' && existsSync(input.cwd) && isInside(input.cwd, root) ? input.cwd : root;
   const waited = run.filter((entry) => entry.async !== true && entry.asyncRewake !== true);
   const plain = waited.filter((entry) => entry.onFailure !== 'block');
   const block = waited.filter((entry) => entry.onFailure === 'block');
   return {
     event,
     root,
-    cwd: existsSync(forwarded.cwd) ? forwarded.cwd : root,
-    stdin: JSON.stringify(forwarded),
-    bashStdin: JSON.stringify(asBashInput(forwarded)),
+    cwd,
+    stdin: JSON.stringify(input),
+    bashStdin: JSON.stringify(asBashInput(input)),
     plain: plain.slice(0, PLAIN_SLOTS),
     block: block.slice(0, BLOCK_SLOTS),
     background: run.filter((entry) => entry.async === true || entry.asyncRewake === true),
-    notices: [...readErrors, ...skipped.map(({ entry, why }) => `repo hook skipped (${why}): ${shortLabel(entry)}`)],
-    overflow: [...plain.slice(PLAIN_SLOTS), ...block.slice(BLOCK_SLOTS)],
+    notices: [...readErrors, ...skipped.filter(({ entry }) => entry.onFailure !== 'block').map(({ entry, why }) => `repo hook skipped (${why}): ${shortLabel(entry)}`)],
+    // 動かせなかった hook のうち、失敗したら止めるべきもの（枠から溢れた hook と、飛ばした onFailure: block の hook）。
+    unrun: [
+      ...[...plain.slice(PLAIN_SLOTS), ...block.slice(BLOCK_SLOTS)].map((entry) => `no slot left: ${shortLabel(entry)}`),
+      ...skipped.filter(({ entry }) => entry.onFailure === 'block').map(({ entry, why }) => `${why}: ${shortLabel(entry)}`),
+    ],
   };
 }
 
@@ -558,6 +621,7 @@ export function runSlotEntry(entry, plan) {
     let stdout = '';
     let exitCode = null;
     let settled = false;
+    let timedOut = false;
     const finish = (code) => {
       if (settled) return;
       settled = true;
@@ -566,7 +630,8 @@ export function runSlotEntry(entry, plan) {
       liveGroups.delete(child.pid);
       if (asBash) {
         child.stdout.destroy();
-        if (stdout) process.stdout.write(stripAsBashOutput(stdout));
+        // timeout した hook の出力は使わない（Claude Code も捨てる）。
+        if (stdout && !timedOut) process.stdout.write(stripAsBashOutput(stdout));
       }
       done(code);
     };
@@ -577,7 +642,12 @@ export function runSlotEntry(entry, plan) {
       } catch {
         child.kill('SIGKILL');
       }
-      process.stderr.write(`repo hook timed out after ${timeoutMs / 1000}s: ${shortLabel(entry)}\n`);
+      timedOut = true;
+      const message = `repo hook timed out after ${timeoutMs / 1000}s: ${shortLabel(entry)}`;
+      // 子が timeout の前に書いた JSON は Claude Code へ届いている。0・2 以外の終了でも JSON の出力は効くので、
+      // JSON でない行を後ろに足し、出力全体を JSON として読まれないようにする（Claude Code は timeout した hook の出力を捨てる）。
+      if (!asBash) process.stdout.write(`\n${message}\n`);
+      process.stderr.write(`${message}\n`);
       finish(1);
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => (stdout += chunk));
@@ -616,12 +686,13 @@ function firstTimeInSession(text, input, env) {
 
 /**
  * 残りの枠。async の hook を起動し、飛ばした hook・読めない設定・動かせなかった理由を知らせる。
- * 枠から溢れた hook があれば、ゲートが動かないまま進まないよう PreToolUse・PermissionRequest では止める。
+ * 枠から溢れた hook や、飛ばした onFailure: block の hook があれば、ゲートが動かないまま進まないよう
+ * PreToolUse・PermissionRequest では止める。ほかのイベントでは知らせるだけにする。
  */
 export function restOutput(plan, input, env = process.env) {
   for (const entry of plan.background) startInBackground(entry, plan.root, plan.cwd, entry[AS_BASH] === true ? plan.bashStdin : plan.stdin);
-  if (plan.overflow.length > 0) {
-    const reason = `repo-hooks has no slot for ${plan.overflow.length} more repo hook(s) on ${plan.event}, so they did not run: ${plan.overflow.map(shortLabel).join(', ')}`;
+  if (plan.unrun.length > 0) {
+    const reason = `repo-hooks could not run ${plan.unrun.length} repo hook(s) on ${plan.event}: ${plan.unrun.join('; ')}`;
     if (plan.event === 'PreToolUse') {
       return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
     }
@@ -663,7 +734,7 @@ export async function runSlot(kind, index, input, env = process.env) {
   const base = { event: plan.event, tool: input?.tool_name, slot: `${kind}${kind === 'rest' ? '' : index}`, root: plan.root };
   if (kind === 'rest') {
     const stdout = restOutput(plan, input, env);
-    log({ ...base, result: plan.skip ? `skip:${plan.skip}` : 'rest', background: plan.background.length, overflow: plan.overflow.length }, env);
+    log({ ...base, result: plan.skip ? `skip:${plan.skip}` : 'rest', background: plan.background.length, unrun: plan.unrun.length }, env);
     return { exitCode: 0, stdout };
   }
   const entry = plan[kind]?.[index];

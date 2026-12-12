@@ -16,6 +16,7 @@ import {
   ownerOfRemote,
   planEvent,
   readHooks,
+  repoOfRemote,
   resolveRepoRoot,
   restOutput,
   selectEntries,
@@ -128,6 +129,9 @@ describe('resolveRepoRoot', () => {
     assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `cd ${foreign}; cd ${repo}; git push` } }), repo);
     assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(foreign, 'a.ts') } }), repo);
     assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `ls; git -C ${other} status; git push` } }), repo);
+    // 先頭の git -C で別の許可したリポジトリを指しても、cwd のリポジトリの hooks を使う
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `git -C ${other} push` } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `cd ${other} && git push` } }), repo);
   });
   test('先頭の環境変数・ラッパー・括弧を読み飛ばし、cwd で決まらなければコマンドの途中の行き先も見る', () => {
     const { home, repo } = workspace();
@@ -191,6 +195,19 @@ describe('ownerOfRemote / isAllowedRepo', () => {
     assert.equal(ownerOfRemote('https://evil.example/git/tktcorporation/x'), null);
     assert.equal(ownerOfRemote('https://github.com/tktcorporationx/x'), 'tktcorporationx');
   });
+  test('owner/repo は URL の書き方によらず同じ形にする', () => {
+    for (const url of [
+      'https://github.com/TKTcorporation/Sample.git',
+      'git@github.com:tktcorporation/sample.git',
+      'ssh://git@github.com/tktcorporation/sample',
+      'http://local_proxy@127.0.0.1:4040/git/tktcorporation/sample',
+      'http://local_proxy@127.0.0.1:4040/git/github.com/tktcorporation/sample',
+    ]) {
+      assert.equal(repoOfRemote(url), 'tktcorporation/sample', url);
+    }
+    assert.equal(ownerOfRemote('http://local_proxy@127.0.0.1:4040/git/github.com/tktcorporation/sample'), 'tktcorporation');
+    assert.equal(repoOfRemote('https://gitlab.com/tktcorporation/sample'), null);
+  });
   test('origin だけを見る（upstream が許可した owner でも、origin が別なら実行しない）', () => {
     const { repo } = workspace({ remote: 'https://github.com/someone-else/sample' });
     execFileSync('git', ['-C', repo, 'remote', 'add', 'upstream', 'https://github.com/tktcorporation/sample']);
@@ -238,11 +255,17 @@ describe('selectEntries', () => {
     const { run } = selectEntries(hooks, { hook_event_name: 'Stop' });
     assert.deepEqual(run.map((e) => e.command), ['echo stop']);
   });
+  test('Monitor の WebSocket の監視（コマンドが無い）には Bash の matcher を当てない', () => {
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Monitor' };
+    assert.deepEqual(selectEntries(hooks, { ...input, tool_input: { url: 'wss://example' } }).run, []);
+    assert.deepEqual(selectEntries(hooks, { ...input, tool_input: { command: 'tail -f x' } }).run.map((e) => e.command), ['echo bash']);
+  });
   test('PreToolUse・PermissionRequest の Bash の matcher は Monitor にも当てる', () => {
-    const { run } = selectEntries(hooks, { hook_event_name: 'PreToolUse', tool_name: 'Monitor' });
+    const monitor = { hook_event_name: 'PreToolUse', tool_name: 'Monitor', tool_input: { command: 'tail -f x' } };
+    const { run } = selectEntries(hooks, monitor);
     assert.deepEqual(run.map((e) => e.command), ['echo bash']);
     assert.equal(run[0][AS_BASH], true);
-    const direct = selectEntries({ PreToolUse: [{ matcher: 'Bash|Monitor', ...command('both') }] }, { hook_event_name: 'PreToolUse', tool_name: 'Monitor' });
+    const direct = selectEntries({ PreToolUse: [{ matcher: 'Bash|Monitor', ...command('both') }] }, monitor);
     assert.equal(direct.run[0][AS_BASH], undefined);
     assert.deepEqual(selectEntries(hooks, { hook_event_name: 'PostToolUse', tool_name: 'Monitor' }).run, []);
   });
@@ -310,16 +333,28 @@ describe('planEvent', () => {
     assert.deepEqual(plan.plain.map((e) => e.command), ['a', 'b']);
     assert.deepEqual(plan.block.map((e) => e.command), ['gate']);
     assert.deepEqual(plan.background.map((e) => e.command), ['later']);
-    assert.equal(JSON.parse(plan.stdin).cwd, repo);
+    // 入力の cwd は書き換えない（hook がコマンドの相対パスを解決するため）
+    assert.equal(JSON.parse(plan.stdin).cwd, home);
   });
-  test('枠より多い hook は溢れた分として返す', () => {
+  test('枠より多い hook と、飛ばした onFailure:block の hook は動かせなかったものとして返す', () => {
     const many = Array.from({ length: PLAIN_SLOTS + 1 }, (_, i) => ({ type: 'command', command: `p${i}` }));
     const gates = Array.from({ length: BLOCK_SLOTS + 1 }, (_, i) => ({ type: 'command', command: `g${i}`, onFailure: 'block' }));
     const { home } = workspace({ hooks: { Stop: [{ hooks: [...many, ...gates] }] } });
     const plan = planEvent({ hook_event_name: 'Stop', cwd: home }, {});
     assert.equal(plan.plain.length, PLAIN_SLOTS);
     assert.equal(plan.block.length, BLOCK_SLOTS);
-    assert.deepEqual(plan.overflow.map((e) => e.command), [`p${PLAIN_SLOTS}`, `g${BLOCK_SLOTS}`]);
+    assert.deepEqual(plan.unrun, [`no slot left: p${PLAIN_SLOTS}`, `no slot left: g${BLOCK_SLOTS}`]);
+  });
+  test('`if` で飛ばす hook のうち onFailure:block のものは動かせなかったものに、ほかは知らせに入れる', () => {
+    const { home } = workspace({
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'soft', if: 'Bash(git *)' }, { type: 'command', command: 'hard', if: 'Bash(git *)', onFailure: 'block' }] }] },
+    });
+    const plan = planEvent({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, {});
+    assert.equal(plan.unrun.length, 1);
+    assert.match(plan.unrun[0], /hard/);
+    assert.equal(plan.notices.length, 1);
+    assert.match(plan.notices[0], /soft/);
+    assert.equal(JSON.parse(restOutput(plan, {}, {})).hookSpecificOutput.permissionDecision, 'deny');
   });
   test('リポジトリで始めたセッション・許可していないリポジトリ・対象の無い場所では何も動かさない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
@@ -372,6 +407,35 @@ describe('untrustedReason', () => {
     gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
     assert.equal(untrustedReason(repo), null);
   });
+  test('origin と同じリポジトリを指す別名のリモートと、FETCH_HEAD の origin のブランチは信用する', () => {
+    const { repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    gitIn(repo, 'remote', 'add', 'github', 'git@github.com:tktcorporation/sample.git');
+    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
+    const fetched = commit(repo, 'pushed by someone else');
+    gitIn(repo, 'update-ref', 'refs/remotes/github/feature', fetched);
+    gitIn(repo, 'config', `branch.${branch}.remote`, 'github');
+    gitIn(repo, 'config', `branch.${branch}.merge`, `refs/heads/${branch}`);
+    assert.equal(untrustedReason(repo), null);
+    gitIn(repo, 'update-ref', '-d', 'refs/remotes/github/feature');
+    // 1 ブランチだけを写す設定で、ほかのブランチを git fetch origin <branch> で取り込んだとき
+    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${fetched}\t\tbranch 'feature' of http://local_proxy@127.0.0.1:4040/git/tktcorporation/sample\n`);
+    assert.equal(untrustedReason(repo), null);
+  });
+  test('origin の PR の ref を写した refs/remotes/origin/ の下の ref は信用しない', () => {
+    const { repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    gitIn(repo, 'config', '--add', 'remote.origin.fetch', '+refs/pull/*/head:refs/remotes/origin/pr/*');
+    const forked = commit(repo, 'from a fork');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/pr/5', forked);
+    assert.match(untrustedReason(repo), /refs\/remotes\/origin\/pr\/5/);
+    // 別のリポジトリから FETCH_HEAD に取り込んだブランチも信用しない
+    gitIn(repo, 'update-ref', '-d', 'refs/remotes/origin/pr/5');
+    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\tbranch 'feature' of https://github.com/someone-else/sample\n`);
+    assert.match(untrustedReason(repo), /FETCH_HEAD/);
+  });
   test('信用しないリポジトリの hook は動かさず、理由を知らせる', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
     commit(repo, 'base');
@@ -384,9 +448,9 @@ describe('untrustedReason', () => {
 });
 
 describe('restOutput', () => {
-  const plan = (event, overflow = [], notices = []) => ({ event, root: '/r', cwd: '/r', stdin: '{}', bashStdin: '{}', background: [], notices, overflow });
-  test('溢れた hook があれば PreToolUse・PermissionRequest では止め、ほかは知らせる', () => {
-    const extra = [{ type: 'command', command: 'gate' }];
+  const plan = (event, unrun = [], notices = []) => ({ event, root: '/r', cwd: '/r', stdin: '{}', bashStdin: '{}', background: [], notices, unrun });
+  test('動かせなかった hook があれば PreToolUse・PermissionRequest では止め、ほかは知らせる', () => {
+    const extra = ['no slot left: gate'];
     const pre = JSON.parse(restOutput(plan('PreToolUse', extra), {}, {}));
     assert.equal(pre.hookSpecificOutput.permissionDecision, 'deny');
     assert.match(pre.hookSpecificOutput.permissionDecisionReason, /gate/);
@@ -428,7 +492,7 @@ describe('枠（CLI として子プロセスを実際に走らせる）', () => 
     });
     const run = slot(['plain', '0'], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
     assert.equal(run.status, 0);
-    assert.equal(JSON.parse(run.stdout).hookSpecificOutput.additionalContext, [repo, repo, repo].join('|'));
+    assert.equal(JSON.parse(run.stdout).hookSpecificOutput.additionalContext, [repo, repo, home].join('|'));
   });
   test('exit 2 と stderr もそのまま返す', () => {
     const { home } = workspace({ hooks: { SessionStart: [command('echo "BLOCKED: guarded" >&2; exit 2')] } });
@@ -467,6 +531,14 @@ describe('枠（CLI として子プロセスを実際に走らせる）', () => 
     assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
     assert.equal(run.status, 1);
     assert.match(run.stderr, /timed out after 1s/);
+  });
+  test('timeout した hook が先に書いた JSON は、JSON として読まれないようにする', () => {
+    const late = `node -e 'process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"allow"}}));setTimeout(()=>{},20000)'`;
+    const { home } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command(late, { timeout: 1 }) }] } });
+    const run = slot(['plain', '0'], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home }, { CLAUDE_PROJECT_DIR: home });
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, /^\{.*\}\nrepo hook timed out/s);
+    assert.ok(!run.stdout.trim().endsWith('}'));
   });
   test('子が終われば、後ろに残ったプロセスが出力を持っていても枠はすぐ終わる（その扱いは Claude Code に任せる）', async () => {
     const { home } = workspace({ hooks: { SessionStart: [command('(sleep 3 &) ; echo ready')] } });
@@ -526,5 +598,22 @@ describe('枠（CLI として子プロセスを実際に走らせる）', () => 
     temps.push(data);
     slot(['plain', '0'], { hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data });
     assert.match(readFileSync(join(data, 'bridge.log'), 'utf8'), /"slot":"plain0","root":"[^"]+","result":"ran"/);
+  });
+});
+
+describe('hooks.json', () => {
+  test('各イベントに、枠の数と同じだけの plain・block の枠と 1 つの rest の枠がある', () => {
+    const config = JSON.parse(readFileSync(join(dirname(script), '..', 'hooks', 'hooks.json'), 'utf8'));
+    const expected = [
+      ...Array.from({ length: PLAIN_SLOTS }, (_, i) => `plain ${i}`),
+      ...Array.from({ length: BLOCK_SLOTS }, (_, i) => `block ${i}`),
+      'rest',
+    ];
+    for (const [event, groups] of Object.entries(config.hooks)) {
+      assert.equal(groups.length, 1, event);
+      const handlers = groups[0].hooks;
+      assert.deepEqual(handlers.map((h) => /bridge\.mjs" (.+)$/.exec(h.command)?.[1]), expected, event);
+      for (const h of handlers) assert.equal(h.onFailure, h.command.endsWith('" block 0') || h.command.endsWith('" block 1') ? 'block' : undefined, `${event} ${h.command}`);
+    }
   });
 });
