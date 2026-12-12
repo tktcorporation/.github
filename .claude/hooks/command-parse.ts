@@ -608,7 +608,8 @@ export function worktreeAddPath(args: readonly (string | undefined)[]): string |
     const value = args[index];
     if (value === undefined) return undefined;
     if (value === '--') return normalizeRelative(args[index + 1]);
-    if (VALUE_OPTIONS.has(value)) {
+    // git は長いオプションの曖昧でない前置きも受け付ける（--reas は --reason と同じく値を取る）
+    if (VALUE_OPTIONS.has(value) || (value.length >= 3 && '--reason'.startsWith(value))) {
       index++;
       continue;
     }

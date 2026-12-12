@@ -32,6 +32,12 @@ describe('worktreeAddPath', () => {
     expect(worktreeAddPath(['--detach', '-f', '.claude/worktrees/d'])).toBe('.claude/worktrees/d');
     expect(worktreeAddPath(['-fb', 'topic', '.claude/worktrees/x'])).toBe('.claude/worktrees/x');
     expect(worktreeAddPath(['--', '.claude/worktrees/y'])).toBe('.claude/worktrees/y');
+    expect(worktreeAddPath(['--lock', '--reas', '.claude/worktrees/x', '../outside'])).toBe(
+      '../outside',
+    );
+    expect(worktreeAddPath(['--lock', '--r', 'wip', '.claude/worktrees/z'])).toBe(
+      '.claude/worktrees/z',
+    );
   });
 
   test('作成先を正規化する', () => {
