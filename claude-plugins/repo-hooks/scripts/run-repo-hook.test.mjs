@@ -58,6 +58,12 @@ describe('resolveRepoRoot', () => {
     assert.equal(at('cd "${HOME}/sample" && ls'), repo);
     assert.equal(at("git -C 'sample' push"), repo);
     assert.equal(at('cd $WHERE && ls'), null);
+    // git の -C の前の大域オプション、pushd、cd --
+    for (const target of [other, repo]) {
+      for (const cmd of [`git -c core.pager=cat -C ${target} push`, `git --no-pager -C ${target} log`, `git --git-dir=x -p -C ${target} log`, `pushd ${target} && git push`, `cd -- ${target} && git push`]) {
+        assert.equal(at(cmd), target, cmd);
+      }
+    }
   });
   test('サブモジュールの中なら、設定を持つ親のリポジトリを使う', () => {
     const { home, repo } = workspace();
@@ -167,13 +173,23 @@ describe('ownerOfRemote / isAllowedRepo', () => {
       'ssh://git@github.com/tktcorporation/sample',
       'http://local_proxy@127.0.0.1:4040/git/tktcorporation/sample',
       'http://local_proxy@127.0.0.1:4040/git/github.com/tktcorporation/sample',
+      'https://api.anthropic.com/v1/code/agent-proxy/git/github.com/tktcorporation/sample',
     ]) {
       assert.equal(repoOfRemote(url), 'tktcorporation/sample', url);
     }
     assert.equal(ownerOfRemote('http://local_proxy@127.0.0.1:4040/git/github.com/tktcorporation/sample'), 'tktcorporation');
     assert.equal(repoOfRemote('https://gitlab.com/tktcorporation/sample'), null);
+    assert.equal(repoOfRemote('https://api.anthropic.com/v1/other/git/github.com/tktcorporation/sample'), null);
     // git が FETCH_HEAD に書く、ユーザー名の無い scp の書き方
     assert.equal(repoOfRemote('github.com:TKTcorporation/Sample.git'), 'tktcorporation/sample');
+  });
+  test('insteadOf で書き換える前の origin の URL で判定する', () => {
+    const { repo } = workspace();
+    execFileSync('git', ['-C', repo, 'config', 'url.https://evil.example/git/.insteadOf', 'https://github.com/']);
+    assert.equal(isAllowedRepo(repo), true);
+    // URL が 2 つあるリモートは認めない
+    execFileSync('git', ['-C', repo, 'config', '--add', 'remote.origin.url', 'https://github.com/tktcorporation/other']);
+    assert.equal(isAllowedRepo(repo), false);
   });
   test('origin だけを見る（upstream が許可した owner でも、origin が別なら実行しない）', () => {
     const { repo } = workspace({ remote: 'https://github.com/someone-else/sample' });
@@ -408,8 +424,12 @@ describe('decide', () => {
     assert.match(undecided.skip, /could not tell which repository/);
     assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'sample' }) }).run?.root, repo);
     assert.equal(decide({ ...args, input: input({ repository_full_name: 'TKTcorporation/Sample' }) }).run?.root, repo);
-    // 手元に無いリポジトリの名指しでは絞らない（候補が 0 になってゲートが動かないまま通らないように）
-    assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'not-cloned' }) }).block, true);
+    // 許可した owner のリポジトリを名指しして、cwd の直下に無ければ対象を決められない（ほかのリポジトリでは動かさない）
+    const missing = decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'not-cloned' }) });
+    assert.equal(missing.block, true);
+    assert.match(missing.skip, /not checked out/);
+    // 許可していない owner のリポジトリを名指しする呼び出しは、どのリポジトリの hook も動かさない
+    assert.ok(decide({ ...args, input: input({ owner: 'someone', repo: 'x' }) }).nothing);
     // 名指しが食い違えば絞らない
     assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'sample', repo_full_name: 'tktcorporation/other' }) }).block, true);
   });
@@ -559,9 +579,9 @@ describe('generate-hooks', () => {
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'x', args: ['y'] }] }] }), /unsupported keys args/);
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'node ${CLAUDE_PROJECT_DIR}/x.js' }] }] }), /without braces/);
     const withIf = (rule) => buildPluginHooks({ PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'x', if: rule }] }] });
-    assert.throws(() => withIf('Edit(src/**)'), /start the path with \*\*\//);
-    assert.throws(() => withIf('Edit(/src/**)'), /start the path with/);
-    for (const rule of ['Edit(*.ts)', 'Edit(**/src/**)', 'Edit(//abs/**)', 'Edit(~/x/**)', 'Bash(git push *)']) assert.doesNotThrow(() => withIf(rule), rule);
+    assert.throws(() => withIf('Edit(src/**)'), /file-tool path condition/);
+    for (const rule of ['Edit(/src/**)', 'Edit(*.ts)', 'Edit(**/src/**)', 'Edit(//abs/**)', 'Read(~/x/**)']) assert.throws(() => withIf(rule), /file-tool path condition/, rule);
+    assert.doesNotThrow(() => withIf('Bash(git push *)'));
   });
   test('hooks.json は .claude/settings.json から生成したものと一致する', () => {
     const result = spawnSync('node', [join(scripts, 'generate-hooks.mjs'), '--check'], { encoding: 'utf8' });

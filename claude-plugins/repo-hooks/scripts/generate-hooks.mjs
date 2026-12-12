@@ -21,15 +21,12 @@ const OUTPUT = join(pluginRoot, 'hooks/hooks.json');
 /** そのまま写すフィールド。ほかのフィールドは扱いを決めていないので、生成を止めて気付けるようにする。 */
 const COPIED = ['statusMessage', 'onFailure', 'timeout', 'async', 'asyncRewake', 'if'];
 
-// ファイルのツールの if で「dir/**」のような相対パスは、セッションの作業ディレクトリを基準に当たる（hooks の文書）。
-// 「/dir/**」は設定ファイルの置き場所が基準になる（権限の規則の書式）。どちらもプラグインの hook ではリポジトリの
-// 外を指してしまう。/ を含まない型（*.ts）と「**/」で始まる型は作業ディレクトリより下のどこでも当たり、クラウドの
-// スレッドではリポジトリがその下にあるので当たる。「//」（絶対パス）と「~/」で始まる型は場所によらない。
+// ファイルのツールの if のパスは、相対なら作業ディレクトリ、「/」1 つで始まれば設定ファイルの置き場所が基準になる
+// （hooks の文書・権限の規則の書式）。クラウドのスレッドではリポジトリが作業ディレクトリの下にあるとは限らず、
+// 生成した hook はプラグインの中にあるので、どの書き方でもリポジトリのファイルに当たる保証が無い。ファイルの
+// ツールの if は扱わず、パスの判定は command の中で行う。
 function ifWorksOutsideRepo(rule) {
-  const file = /^(?:Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep)\((.*)\)$/.exec(rule.trim());
-  if (!file) return true;
-  const pattern = file[1];
-  return !pattern.includes('/') || /^(?:\*\*\/|\/\/|~\/)/.test(pattern);
+  return !/^(?:Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep)\(/.test(rule.trim());
 }
 
 export function buildPluginHooks(settingsHooks) {
@@ -53,7 +50,7 @@ export function buildPluginHooks(settingsHooks) {
             throw new Error(`${at}: write $CLAUDE_PROJECT_DIR without braces; braced placeholders are replaced before the hook reaches the repository`);
           }
           if (typeof hook.if === 'string' && !ifWorksOutsideRepo(hook.if)) {
-            throw new Error(`${at}: if "${hook.if}" is matched against the session's working directory, which is outside the repository in cloud threads; start the path with **/ or //`);
+            throw new Error(`${at}: if "${hook.if}" has a file-tool path condition, which cannot be relied on to match repository files from a plugin hook; check the path inside the command instead`);
           }
           const unknown = Object.keys(hook).filter((key) => !['type', 'command', ...COPIED].includes(key));
           if (unknown.length > 0) throw new Error(`${at}: unsupported keys ${unknown.join(', ')}`);

@@ -29,10 +29,10 @@ import { declaresHandler, isInside, nativeHooksActive, ownersFrom, resolveRepoRo
 export function decide({ input, matcher, onFailure, condition = '', command, env = process.env }) {
   const event = input?.hook_event_name;
   const errors = [];
-  const roots = resolveRepoRoots(input, ownersFrom(env)).filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
+  const roots = resolveRepoRoots(input, ownersFrom(env), env.HOME, errors).filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   const block = onFailure === 'block';
-  // 設定を読めないリポジトリは、hook を持つかどうかも分からない。ほかに hook を持つリポジトリがあっても、
-  // 対象が 1 つに決まったとは言えない。
+  // 名指ししたリポジトリが見つからないときや、設定を読めないリポジトリがあるときは、hook を持つかどうかも
+  // 分からない。ほかに hook を持つリポジトリがあっても、対象が 1 つに決まったとは言えない。
   if (errors.length > 0) return { skip: errors.join('; '), block };
   if (roots.length === 0) return { nothing: 'no repository declares this hook' };
   const live = roots.filter((root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env));

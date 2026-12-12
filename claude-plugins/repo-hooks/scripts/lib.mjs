@@ -57,8 +57,14 @@ function hasRepoSettings(root) {
 
 /** シェルの 1 語（引用符つきも可）。 */
 const WORD = String.raw`(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))`;
-/** コマンドのどこかにある cd・git -C。cwd がリポジトリの外のときだけ使う。 */
-const ANY_TARGET = new RegExp(String.raw`(?:^|[\s;&|(])(?:cd|git\s+-C)\s+${WORD}`, 'g');
+/**
+ * コマンドのどこかにある cd・pushd・git -C。cwd がリポジトリの外のときだけ使う。git の -C の前の大域オプション
+ * （-c k=v、--no-pager、--git-dir=… など）と、cd -- も読む。
+ */
+const ANY_TARGET = new RegExp(
+  String.raw`(?:^|[\s;&|(])(?:(?:cd|pushd)(?:\s+--)?|git(?:\s+(?:-c\s*\S+|--[\w-]+(?:=\S+)?|-[pP]))*\s+-C)\s+${WORD}`,
+  'g',
+);
 
 /**
  * コマンド中のパスを絶対パスにする。`~` と `$HOME` を展開し、相対パスは cwd から解決する。
@@ -86,12 +92,13 @@ function settingsRootOf(path, owners) {
  * イベントの対象になりうるリポジトリの最上位ディレクトリの一覧。どれも設定を持つ許可した owner の git リポジトリ。
  * 入力の cwd がそうしたリポジトリの中なら、それだけを返す（別のリポジトリを触るときも、Claude Code と同じく
  * セッションのディレクトリの設定で動かす）。cwd がリポジトリの外なら、ツールが触るパスと、Bash のコマンドの中の
- * すべての cd・git -C の行き先（相対パス・~・$HOME も解決する）から集める。どれも無ければ、cwd の直下で
- * 設定を持ち許可した owner の git リポジトリをすべて返す（スレッドは /home/user で始まり、リポジトリはその直下に
- * 置かれるため）。ツールの入力が GitHub のリポジトリ（owner と repo、repository_full_name）を名指しするときは、
- * origin がそのリポジトリのものに絞る。決まらず 2 つ以上残れば、呼び出し側が動かせなかったものとして扱う。
+ * すべての cd・pushd・git -C の行き先（相対パス・~・$HOME も解決する）から集める。どれも無ければ、cwd の直下で
+ * 設定を持ち許可した owner の git リポジトリをすべて返す（プロジェクトのスレッドはリポジトリを作業ディレクトリの
+ * 直下に置く）。ツールの入力が GitHub のリポジトリを名指しするときは、origin がそのリポジトリのものに絞り、
+ * 許可した owner のリポジトリなのに当たるものが無ければ errors に理由を足す。2 つ以上残れば、呼び出し側が
+ * 動かせなかったものとして扱う。
  */
-export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, home = process.env.HOME) {
+export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, home = process.env.HOME, errors = []) {
   const cwd = input?.cwd;
   const fromCwd = settingsRootOf(cwd, owners);
   if (fromCwd) return [fromCwd];
@@ -118,9 +125,12 @@ export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, home = process.
     .filter((dir) => existsSync(join(dir, '.git')) && hasRepoSettings(dir) && isAllowedRepo(dir, owners));
   const named = namedGitHubRepo(toolInput);
   if (named) {
-    // 手元に無いリポジトリの名指しで候補を空にすると、ゲートが動かないまま通る。そのときは絞らない。
-    const matching = repos.filter((dir) => repoOfRemote(git(dir, ['remote', 'get-url', 'origin'])) === named);
-    if (matching.length > 0) repos = matching;
+    repos = repos.filter((dir) => repoOfRemote(originUrl(dir, 'origin')) === named);
+    // 名指ししたリポジトリが cwd の直下に無いときは、対象を決められない。ほかのリポジトリで動かすと、
+    // 名指ししたリポジトリの検査の代わりに別の検査が走り、空のまま返すとゲートが動かないまま通る。
+    if (repos.length === 0 && isAllowedOwner(named.split('/')[0], owners)) {
+      errors.push(`${named} is not checked out under ${cwd}; run it from inside the repository`);
+    }
   }
   return repos.map((dir) => git(dir, ['rev-parse', '--show-toplevel']) ?? dir);
 }
@@ -157,7 +167,8 @@ export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.e
 
 /**
  * リモートの URL から GitHub の `owner/repo` を取り出す（小文字、末尾の .git は除く）。github.com か、
- * クラウド環境の git の中継（localhost の `/git/<owner>/<repo>` か `/git/github.com/<owner>/<repo>`）だけを認め、それ以外は null。
+ * クラウド環境の git の中継（localhost・127.0.0.1 の `/git/<owner>/<repo>` か `/git/github.com/<owner>/<repo>`、
+ * `api.anthropic.com/v1/code/agent-proxy/git/github.com/<owner>/<repo>`）だけを認め、それ以外は null。
  */
 export function repoOfRemote(url) {
   if (typeof url !== 'string') return null;
@@ -173,6 +184,10 @@ export function repoOfRemote(url) {
   }
   const segments = parsed.pathname.split('/').filter(Boolean);
   if (parsed.hostname.toLowerCase() === 'github.com') return segments.length >= 2 ? tidy(segments[0], segments[1]) : null;
+  // クラウドの git の中継（Anthropic の agent-proxy）。clone はここを通り、FETCH_HEAD にもこの URL が書かれる。
+  if (parsed.hostname.toLowerCase() === 'api.anthropic.com' && segments.slice(0, 5).join('/') === 'v1/code/agent-proxy/git/github.com') {
+    return segments.length >= 7 ? tidy(segments[5], segments[6]) : null;
+  }
   if (['127.0.0.1', 'localhost'].includes(parsed.hostname) && segments[0] === 'git') {
     const rest = segments[1]?.toLowerCase() === 'github.com' ? segments.slice(2) : segments.slice(1);
     return rest.length >= 2 ? tidy(rest[0], rest[1]) : null;
@@ -185,10 +200,22 @@ export function ownerOfRemote(url) {
   return repoOfRemote(url)?.split('/')[0] ?? null;
 }
 
+/**
+ * リモートの設定に書かれた URL。`git remote get-url` は insteadOf で書き換えた先（git の中継など）を返すので、
+ * 書き換える前の値を読む。URL が 1 つでなければ null。
+ */
+export function originUrl(root, name) {
+  const urls = git(root, ['config', '--get-all', `remote.${name}.url`])?.split('\n').filter(Boolean) ?? [];
+  return urls.length === 1 ? urls[0] : null;
+}
+
+function isAllowedOwner(owner, owners) {
+  return Boolean(owner) && owners.some((allowed) => allowed.toLowerCase() === owner.toLowerCase());
+}
+
 /** リポジトリの origin が許可した owner のものか。手元の git の設定だけで判定する。 */
 export function isAllowedRepo(root, owners = DEFAULT_OWNERS) {
-  const owner = ownerOfRemote(git(root, ['remote', 'get-url', 'origin']));
-  return Boolean(owner) && owners.some((allowed) => allowed.toLowerCase() === owner.toLowerCase());
+  return isAllowedOwner(ownerOfRemote(originUrl(root, 'origin')), owners);
 }
 
 function realpathOrNull(path) {
@@ -308,11 +335,11 @@ function fetchHeads(root) {
  * 同じリポジトリなら同じものとして扱う。
  */
 function originRemotes(root) {
-  const originRepo = repoOfRemote(git(root, ['remote', 'get-url', 'origin']));
+  const originRepo = repoOfRemote(originUrl(root, 'origin'));
   const names = (git(root, ['remote']) ?? '').split('\n').filter(Boolean);
   return {
     originRepo,
-    names: names.filter((name) => name === 'origin' || (originRepo && repoOfRemote(git(root, ['remote', 'get-url', name])) === originRepo)),
+    names: names.filter((name) => name === 'origin' || (originRepo && repoOfRemote(originUrl(root, name)) === originRepo)),
   };
 }
 
