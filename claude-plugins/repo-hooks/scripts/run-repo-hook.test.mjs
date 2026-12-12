@@ -252,6 +252,20 @@ describe('nativeHooksActive', () => {
     assert.equal(nativeHooksActive(home, {}), false);
     assert.equal(nativeHooksActive(undefined, {}), false);
   });
+  test('リポジトリの最上位でないディレクトリの .claude/settings.json（~ の利用者の設定など）は数えない', () => {
+    const { home, repo } = workspace();
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'settings.json'), '{}');
+    assert.equal(nativeHooksActive(home, {}), false);
+    const sub = join(repo, 'sub');
+    mkdirSync(join(sub, '.claude'), { recursive: true });
+    writeFileSync(join(sub, '.claude', 'settings.json'), '{}');
+    assert.equal(nativeHooksActive(sub, {}), false);
+    // 知らせも、~ で始めたセッションでは出し、リポジトリで始めたセッションでは出さない
+    const input = { tool_name: 'Bash', cwd: home, tool_input: { command: 'git push' } };
+    assert.match(str(noticeFor(input, { CLAUDE_PROJECT_DIR: home })), /cd /);
+    assert.equal(noticeFor(input, { CLAUDE_PROJECT_DIR: repo }), null);
+  });
   test('セッションがフォルダの設定を読まないと分かるときは、Claude Code は動かしていないものとして扱う', () => {
     const { repo } = workspace();
     assert.equal(nativeHooksActive(repo, { CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' }), false);
@@ -679,6 +693,24 @@ describe('decide', () => {
     const skipped = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' } });
     assert.equal(skipped.block, true);
     assert.match(str(skipped.skip), /refs\/pull\/9\/head/);
+  });
+  test('止めない hook も、cwd が root より下のサブモジュールの中なら、そのサブモジュールを owner によらず確かめてから動かす', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
+    commit(repo, 'init');
+    const lib = join(home, 'lib');
+    execFileSync('git', ['init', '-q', lib]);
+    commit(lib, 'init');
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
+    const mod = join(repo, 'mod');
+    assert.deepEqual(decide({ input: stopInput(mod), matcher: '', onFailure: '', command: 'x', env }), { run: { root: repo, cwd: mod } });
+    for (const remote of ['https://github.com/tktcorporation/lib', 'https://github.com/someone/lib']) {
+      gitIn(mod, 'remote', 'set-url', 'origin', remote);
+      gitIn(mod, 'config', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/1/head');
+      const skipped = decide({ input: stopInput(mod), matcher: '', onFailure: '', command: 'x', env });
+      assert.equal(skipped.block, false, remote);
+      assert.match(str(skipped.skip), /refs\/pull\/1\/head/, remote);
+      gitIn(mod, 'config', '--unset', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`);
+    }
   });
   test('cwd が信頼できるリポジトリでも、止める hook はファイルのパスの並びのリポジトリすべての信頼を確かめる', () => {
     const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command('gate', { onFailure: 'block' }) }] } });

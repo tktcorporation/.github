@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   candidateRepoRoots,
+  chainOf,
   declaresHandler,
   firstTimeInSession,
   isInside,
@@ -72,6 +73,14 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   const reason = checked.has(root) ? null : untrustedReason(root);
   if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
   const cwd = typeof input?.cwd === 'string' && isInside(input.cwd, root) ? input.cwd : root;
+  // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd が root より下の別のリポジトリ（サブモジュール）の中なら、
+  // root までの間のリポジトリも owner によらず確かめる。動かす場所の作業ツリーはすべて確かめたものにする。
+  for (const repo of chainOf(cwd)) {
+    if (repo === root) break;
+    if (checked.has(repo)) continue;
+    const between = untrustedReason(repo);
+    if (between) return { skip: say`${basename(repo)}: ${between}`, block };
+  }
   return { run: { root, cwd } };
 }
 

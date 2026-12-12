@@ -65,7 +65,8 @@ function repoChainFrom(toplevel) {
   return chain;
 }
 
-function chainOf(path) {
+/** パスの作業ツリーから、サブモジュールの親へたどったリポジトリの並び（パスに近い順）。 */
+export function chainOf(path) {
   const top = toplevelOf(path);
   return top ? repoChainFrom(top) : [];
 }
@@ -212,7 +213,7 @@ function realpathOrNull(path) {
 }
 
 /**
- * Claude Code がこのセッションでフォルダの hooks を自分で読んでいるか。セッションを始めたディレクトリに設定があれば、
+ * Claude Code がこのセッションでフォルダの hooks を自分で読んでいるか。セッションを始めたディレクトリがリポジトリの最上位で設定があれば、
  * Claude Code はその hooks をセッションの間ずっと動かす（cd した先のリポジトリでも、入力の cwd はそこを指す）。
  * そのセッションで中継すると、同じリポジトリでは二重に動き、別のリポジトリでは Claude Code 自身の決め方と
  * 中継の決め方が混ざるので、リポジトリによらず中継しない。
@@ -223,7 +224,10 @@ function realpathOrNull(path) {
 export function nativeHooksActive(projectDir, env = process.env) {
   if (!projectDir || env.CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS === '0') return false;
   const project = realpathOrNull(projectDir);
-  return Boolean(project && hasRepoSettings(project));
+  // ~/.claude/settings.json は利用者の設定で、フォルダの設定ではない。リポジトリの最上位で始めたときだけ数える。
+  if (!project || !hasRepoSettings(project)) return false;
+  const top = git(project, ['rev-parse', '--show-toplevel']);
+  return Boolean(top && realpathOrNull(top) === project);
 }
 
 /** settings.json と settings.local.json の hooks を合わせる。disableAllHooks は local が優先する。 */

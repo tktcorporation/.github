@@ -10,7 +10,7 @@ import { realpathSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { firstTimeInSession, governedChildren, ownersFrom, resolveRepoRoots } from './lib.mjs';
+import { firstTimeInSession, governedChildren, nativeHooksActive, ownersFrom, resolveRepoRoots } from './lib.mjs';
 import { cdCommand, handleCrashes, list, say, writeHookOutput } from './message.mjs';
 
 /** git か gh をコマンドとして含むか。どのリポジトリかは読まない（知らせるかどうかだけに使う）。 */
@@ -19,6 +19,8 @@ const GIT_OR_GH = /(?:^|[\s;&|(`$/"'])(?:git|gh)(?=[\s;&|)"']|$)/;
 /** 知らせる文。知らせなくてよければ null。 */
 export function noticeFor(input, env = process.env) {
   if (input?.tool_name === 'Bash' && !GIT_OR_GH.test(String(input?.tool_input?.command ?? ''))) return null;
+  // Claude Code 自身がフォルダの hooks を動かすセッションでは中継しないので、cd しても変わらない。
+  if (nativeHooksActive(env.CLAUDE_PROJECT_DIR, env)) return null;
   const owners = ownersFrom(env);
   if (resolveRepoRoots(input, owners).length > 0) return null;
   const children = governedChildren(input?.cwd, owners);
