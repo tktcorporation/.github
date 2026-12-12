@@ -98,11 +98,14 @@ export function unreadableRepoPaths(input) {
   const unreadable = new Set();
   for (const path of [input?.cwd, toolInput.file_path, toolInput.notebook_path, toolInput.path]) {
     if (typeof path !== 'string' || !isAbsolute(path)) continue;
-    let current = existingDirectory(path);
-    while (current) {
-      if (existsSync(join(current, '.git')) && git(current, ['rev-parse', '--git-dir']) === null) unreadable.add(current);
-      const parent = dirname(current);
-      current = parent === current ? null : parent;
+    // symlink 越しのパスは、字面の祖先と実パスの祖先が違う（サブモジュールの親が実パスの側にだけある）ので、両方をたどる。
+    const start = existingDirectory(path);
+    for (let current of new Set([start, start && realpathOrNull(start)])) {
+      while (current) {
+        if (existsSync(join(current, '.git')) && git(current, ['rev-parse', '--git-dir']) === null) unreadable.add(current);
+        const parent = dirname(current);
+        current = parent === current ? null : parent;
+      }
     }
   }
   return [...unreadable];
@@ -125,12 +128,6 @@ export function governedChildren(cwd, owners = DEFAULT_OWNERS) {
   }
 }
 
-/** 対象のリポジトリが 1 つに決まればそれを、決まらなければ null を返す。 */
-export function resolveRepoRoot(input, owners = DEFAULT_OWNERS) {
-  const roots = resolveRepoRoots(input, owners);
-  return roots.length === 1 ? roots[0] : null;
-}
-
 /**
  * リモートの URL から GitHub の `owner/repo` を取り出す（小文字、末尾の .git は除く）。github.com か、
  * クラウド環境の git の中継（localhost・127.0.0.1 の `/git/<owner>/<repo>` か `/git/github.com/<owner>/<repo>`、
@@ -139,7 +136,7 @@ export function resolveRepoRoot(input, owners = DEFAULT_OWNERS) {
 export function repoOfRemote(url) {
   if (typeof url !== 'string') return null;
   const tidy = (owner, repo) => (owner && repo ? `${owner}/${repo.replace(/\.git$/, '')}`.toLowerCase() : null);
-  // scp の書き方。git は FETCH_HEAD にユーザー名を除いて書く（github.com:owner/repo）。
+  // scp の書き方（ユーザー名を省いた github.com:owner/repo も remote の URL として有効）。
   const scp = /^(?:[\w.-]+@)?github\.com:([^/]+)\/([^/]+?)\/?$/.exec(url.trim());
   if (scp) return tidy(scp[1], scp[2]);
   let parsed;
@@ -150,7 +147,7 @@ export function repoOfRemote(url) {
   }
   const segments = parsed.pathname.split('/').filter(Boolean);
   if (parsed.hostname.toLowerCase() === 'github.com') return segments.length >= 2 ? tidy(segments[0], segments[1]) : null;
-  // クラウドの git の中継（Anthropic の agent-proxy）。clone はここを通り、FETCH_HEAD にもこの URL が書かれる。
+  // クラウドの git の中継（Anthropic の agent-proxy）。clone はここを通る。
   if (parsed.hostname.toLowerCase() === 'api.anthropic.com' && segments.slice(0, 5).join('/') === 'v1/code/agent-proxy/git/github.com') {
     return segments.length >= 7 ? tidy(segments[5], segments[6]) : null;
   }
@@ -167,11 +164,11 @@ export function ownerOfRemote(url) {
 }
 
 /**
- * リモートの設定に書かれた URL。`git remote get-url` は insteadOf で書き換えた先（git の中継など）を返すので、
+ * origin の設定に書かれた URL。`git remote get-url` は insteadOf で書き換えた先（git の中継など）を返すので、
  * 書き換える前の値を読む。URL が 1 つでなければ null。
  */
-export function originUrl(root, name) {
-  const urls = git(root, ['config', '--get-all', `remote.${name}.url`])?.split('\n').filter(Boolean) ?? [];
+function originUrl(root) {
+  const urls = git(root, ['config', '--get-all', 'remote.origin.url'])?.split('\n').filter(Boolean) ?? [];
   return urls.length === 1 ? urls[0] : null;
 }
 
@@ -181,10 +178,10 @@ function isAllowedOwner(owner, owners) {
 
 /** リポジトリの origin が許可した owner のものか。手元の git の設定だけで判定する。 */
 export function isAllowedRepo(root, owners = DEFAULT_OWNERS) {
-  return isAllowedOwner(ownerOfRemote(originUrl(root, 'origin')), owners);
+  return isAllowedOwner(ownerOfRemote(originUrl(root)), owners);
 }
 
-function realpathOrNull(path) {
+export function realpathOrNull(path) {
   try {
     return realpathSync(path);
   } catch {
@@ -232,7 +229,6 @@ export function readHooks(root, errors = []) {
   }
   return disabled ? {} : merged;
 }
-
 
 /**
  * リポジトリ自身の設定が、このイベントのこの matcher に同じ command の hook を持つか。

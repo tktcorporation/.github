@@ -5,8 +5,9 @@
 // 各 hook をこのスクリプト経由にしている。matcher・if・onFailure・timeout・async・結果のまとめ方は
 // Claude Code 自身がプラグインの hook として処理するので、ここでは次のことだけをする。
 //
-// 1. 入力の cwd かファイルのパスからリポジトリを決める（lib.mjs の resolveRepoRoots）。決まらなければ何もしない
-//    （リポジトリの外にいることは outside-repo-notice.mjs が知らせる）。
+// 1. 入力の cwd かファイルのパスからリポジトリを決める（lib.mjs の resolveRepoRoots）。対象が無ければ何もしない
+//    （リポジトリの外にいることは outside-repo-notice.mjs が知らせる）。hook を持つリポジトリ 2 つにまたがるときは、
+//    動かせなかったものとして扱う。
 // 2. そのリポジトリ自身の設定が同じ hook を持つときだけ、リポジトリを CLAUDE_PROJECT_DIR にして実行する。
 // 3. stdin をそのまま渡し、stdout・stderr・終了コードをそのまま返す。
 //
@@ -16,7 +17,7 @@
 //   Claude Code に任せる（イベントごとの扱い、Stop や async で効かないことも含めて Claude Code が決める）。
 
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, truncateSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, statSync, truncateSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,6 +27,7 @@ import {
   firstTimeInSession,
   nativeHooksActive,
   ownersFrom,
+  realpathOrNull,
   resolveRepoRoots,
   unreadableRepoPaths,
 } from './lib.mjs';
@@ -158,13 +160,6 @@ async function main() {
   child.on('exit', (code) => process.exit(code ?? 1));
 }
 
-function realpathOrNull(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    return null;
-  }
-}
 
 // symlink 越しに起動されても main を動かす。
 if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main().catch(handleCrashes(1));

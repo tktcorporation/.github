@@ -6,11 +6,10 @@
 // 知らせるのは、cwd がどのリポジトリの中でもなく、cwd の直下に hooks を持つリポジトリがあるときだけ
 // （プロジェクトのスレッドの作業ディレクトリ）。Claude には毎回、利用者にはセッションで 1 回知らせる。
 
-import { realpathSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { firstTimeInSession, governedChildren, nativeHooksActive, ownersFrom, resolveRepoRoots } from './lib.mjs';
+import { firstTimeInSession, governedChildren, nativeHooksActive, ownersFrom, realpathOrNull, resolveRepoRoots } from './lib.mjs';
 import { cdCommand, handleCrashes, list, say, writeHookOutput } from './message.mjs';
 
 /** git か gh をコマンドとして含むか。どのリポジトリかは読まない（知らせるかどうかだけに使う）。 */
@@ -52,12 +51,5 @@ async function main() {
   writeHookOutput({ hookEventName: 'PreToolUse', additionalContext: text, systemMessage });
 }
 
-function realpathOrNull(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    return null;
-  }
-}
 
 if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main().catch(handleCrashes(0, { quiet: true }));

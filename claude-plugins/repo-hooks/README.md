@@ -25,7 +25,7 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   - 止められたら（SIGTERM・SIGINT・SIGHUP）、子を孫プロセスごと止める。子が終われば、孫プロセスが残っていてもすぐ終える。
   - 何をしたかを `${CLAUDE_PLUGIN_DATA}/run-repo-hook.log` に 1 行ずつ残す（発火の確認用）。
 - このリポジトリの CI は、`hooks/hooks.json` が `.claude/settings.json` から生成したものと一致することを確かめる（`generate-hooks.mjs --check`）。
-- 利用者と Claude へ出す文は `scripts/message.mjs` の `say` だけで作る。差し込む値（リポジトリ・ブランチ・パスの名前、エラーの文）は
+- 利用者と Claude へ出す文は `scripts/message.mjs` の `say` だけで作る。差し込む値（リポジトリ・パスの名前、command、エラーの文）は
   ほかの人が名付けうるので、一律に 1 行の JSON の文字列として引用する。stderr と hook の出力へ書く関数は `say` で作った文しか受け付けない。
   加えて、セッションで動くスクリプトが `say` の外で文をテンプレートや `+` で組み立てること、出力へ直接書くことを、テスト
   （`scripts/message-boundary.test.mjs`）が静的に止める。
@@ -35,9 +35,10 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 - 対象は、設定（`.claude/settings.json` か `settings.local.json`）を持ち、下の owner に当たる git リポジトリ。サブモジュールがそうでなければ、
   親へたどってそうなるリポジトリにする。`.git` の中（ワークツリーやサブモジュールの git ディレクトリを含む）は、最初の `.git` の手前の
   作業ツリーとして扱う。
-- 対象は入力の `cwd` だけで決める。`cwd` は Claude が `cd` した後のディレクトリになる（hooks の文書の共通の入力）。`cwd` がそうした
+- 対象は入力の `cwd` から決める。`cwd` は Claude が `cd` した後のディレクトリになる（hooks の文書の共通の入力）。`cwd` がそうした
   リポジトリの中なら、ほかのリポジトリを触る呼び出しでもそのリポジトリにする（Claude Code もセッションのディレクトリの設定で動く）。
-- `cwd` がリポジトリの外なら、ファイルのツールが触るパス（`file_path`・`notebook_path`・`path`）のリポジトリにする。
+- `cwd` からたどった並びに対象になるリポジトリが無いとき（リポジトリの外、許可していない owner や設定の無いリポジトリの中）だけ、
+  ファイルのツールが触るパス（`file_path`・`notebook_path`・`path`）のリポジトリにする。
 - コマンドの文字列（`cd`・`git -C` の行き先）や、ツールの入力のリポジトリ名からは推し量らない。推し量ると、書き方の数だけ取り違える
   経路ができ、取り違えると別のリポジトリの検査が代わりに走る。
 - `cwd` がリポジトリの外のまま git・gh や GitHub のツールを使うと、どの hook も動かない。そのときは `scripts/outside-repo-notice.mjs` が、

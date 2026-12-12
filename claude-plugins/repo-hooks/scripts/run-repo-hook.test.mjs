@@ -7,7 +7,7 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildPluginHooks } from './generate-hooks.mjs';
-import { declaresHandler, governedChildren, isAllowedRepo, nativeHooksActive, ownerOfRemote, readHooks, repoOfRemote, resolveRepoRoot, resolveRepoRoots } from './lib.mjs';
+import { declaresHandler, governedChildren, isAllowedRepo, nativeHooksActive, ownerOfRemote, readHooks, repoOfRemote, resolveRepoRoots } from './lib.mjs';
 import { noticeFor } from './outside-repo-notice.mjs';
 import { decide } from './run-repo-hook.mjs';
 
@@ -43,7 +43,13 @@ function addRepo(home, name, remote = `https://github.com/tktcorporation/${name}
   return dir;
 }
 
-describe('resolveRepoRoot', () => {
+/** 対象のリポジトリが 1 つに決まればそれを、決まらなければ null を返す。 */
+function resolveRepoRoot(input) {
+  const roots = resolveRepoRoots(input);
+  return roots.length === 1 ? roots[0] : null;
+}
+
+describe('resolveRepoRoots', () => {
   test('cwd のリポジトリを使い、cwd がリポジトリの外なら推し量らない', () => {
     const { home, repo } = workspace();
     assert.equal(resolveRepoRoot({ cwd: repo }), repo);
@@ -205,7 +211,7 @@ describe('ownerOfRemote / isAllowedRepo', () => {
     assert.equal(ownerOfRemote('http://local_proxy@127.0.0.1:4040/git/github.com/tktcorporation/sample'), 'tktcorporation');
     assert.equal(repoOfRemote('https://gitlab.com/tktcorporation/sample'), null);
     assert.equal(repoOfRemote('https://api.anthropic.com/v1/other/git/github.com/tktcorporation/sample'), null);
-    // git が FETCH_HEAD に書く、ユーザー名の無い scp の書き方
+    // ユーザー名の無い scp の書き方（remote の URL として有効）
     assert.equal(repoOfRemote('github.com:TKTcorporation/Sample.git'), 'tktcorporation/sample');
   });
   test('insteadOf で書き換える前の origin の URL で判定する', () => {
@@ -464,6 +470,20 @@ describe('decide', () => {
     assert.equal(unreadable.block, true);
     assert.match(str(unreadable.skip), /git could not read the repository/);
   });
+  test('symlink 越しにサブモジュールへ入っていても、実パスの親を git が読めなければ止める hook は通さない', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const lib = join(home, 'lib');
+    execFileSync('git', ['init', '-q', lib]);
+    commit(lib, 'init');
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
+    const link = join(home, 'link');
+    symlinkSync(join(repo, 'mod'), link);
+    assert.deepEqual(decide({ input: stopInput(link), matcher: '', onFailure: 'block', command: 'gate', env }).run?.root, repo);
+    writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}[broken\n`);
+    const unreadable = decide({ input: stopInput(link), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.equal(unreadable.block, true);
+    assert.match(str(unreadable.skip), /git could not read the repository/);
+  });
   test('cwd が .git の中でも、そのリポジトリの hook を動かす', () => {
     const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
     for (const cwd of [join(repo, '.git'), join(repo, '.git', 'refs')]) {
@@ -536,8 +556,8 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     assert.match(result.stderr, /^repo-hooks failed: "/);
   });
   test('リポジトリが持たない hook は何も出さずに成功する', () => {
-    const { home } = workspace({ hooks: { Stop: [command('x')] } });
-    const result = run(['', 'block', '', 'not-declared'], { hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home });
+    const { repo } = workspace({ hooks: { Stop: [command('x')] } });
+    const result = run(['', 'block', '', 'not-declared'], { hook_event_name: 'Stop', cwd: repo }, { CLAUDE_PROJECT_DIR: '/nonexistent' });
     assert.equal(result.status, 0);
     assert.equal(result.stdout, '');
   });

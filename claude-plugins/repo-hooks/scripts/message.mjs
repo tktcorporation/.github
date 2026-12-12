@@ -1,5 +1,5 @@
 // 利用者と Claude へ出す文は、すべてこのファイルの関数で作って書き出す。
-// 文に差し込む値（リポジトリ・ブランチ・パスの名前、ファイルやエラーの文）はほかの人が名付けうるので、
+// 文に差し込む値（リポジトリ・パスの名前、command、ファイルやエラーの文）はほかの人が名付けうるので、
 // ここで作った文（Message）でなければ一律に引用する。ほかのファイルで文を組み立てたり出力へ書いたりすると、
 // テストの静的検査（message-boundary.test.mjs）が落とす。保証の本体は、書き出しの関数が Message しか受け付けないこと。
 
@@ -42,7 +42,7 @@ function quote(value) {
   return JSON.stringify(short).replace(UNSAFE, escapeChar);
 }
 
-/** 文を作るタグ。say`the branch ${branch} tracks ${merge}` */
+/** 文を作るタグ。say`git could not read the repository at ${path}` */
 export function say(strings, ...values) {
   // 関数として呼ぶと、引用しない文字列から Message を作れてしまう。タグとして呼んだときの文字列の配列だけを受け付ける。
   if (!Array.isArray(strings?.raw) || !Object.isFrozen(strings)) throw new TypeError('say is a template tag');
