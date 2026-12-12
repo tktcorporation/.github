@@ -84,11 +84,16 @@ describe('isClaudeCommand', () => {
     expect(isClaudeCommand('claude --resume abc')).toBe(true);
     expect(isClaudeCommand('/usr/local/bin/claude --model sonnet')).toBe(true);
     expect(isClaudeCommand('node /opt/claude-code --print')).toBe(true);
+    expect(isClaudeCommand('node /usr/local/bin/claude --resume x')).toBe(true);
   });
 
   test('名前に claude を含むだけのコマンドは扱わない', () => {
     expect(isClaudeCommand('vim claude.txt')).toBe(false);
     expect(isClaudeCommand('/opt/claudex run')).toBe(false);
+    expect(isClaudeCommand('vim claude')).toBe(false);
+    expect(isClaudeCommand('grep -r claude .')).toBe(false);
+    expect(isClaudeCommand('git log --author claude')).toBe(false);
+    expect(isClaudeCommand('')).toBe(false);
   });
 });
 

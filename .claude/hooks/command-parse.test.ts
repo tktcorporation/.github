@@ -32,6 +32,7 @@ describe('worktreeAddPath', () => {
     expect(worktreeAddPath(['--detach', '-f', '.claude/worktrees/d'])).toBe('.claude/worktrees/d');
     expect(worktreeAddPath(['-fb', 'topic', '.claude/worktrees/x'])).toBe('.claude/worktrees/x');
     expect(worktreeAddPath(['--', '.claude/worktrees/y'])).toBe('.claude/worktrees/y');
+    expect(worktreeAddPath(['--end-of-options', '-x', '.claude/worktrees/a'])).toBe('-x');
     expect(worktreeAddPath(['--lock', '--reas', '.claude/worktrees/x', '../outside'])).toBe(
       '../outside',
     );

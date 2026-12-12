@@ -55,9 +55,20 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-/** `ps -o command=` の 1 行が Claude CLI（引数付きを含む）かどうか。 */
+const CLAUDE_PROGRAM = /^claude(?:-code)?$/i;
+const SCRIPT_RUNNERS = new Set(['node', 'bun', 'deno']);
+
+/**
+ * `ps -o command=` の 1 行が Claude CLI（引数付きを含む）かどうか。
+ * 実行しているプログラム（先頭の語、node/bun/deno 経由ならその次の語）の名前だけを見る。
+ * `vim claude` のように引数に claude があるだけのプロセスは Claude と見なさない。
+ */
 export function isClaudeCommand(command: string): boolean {
-  return /(?:^|[/\s])claude(?:-code)?(?:\s|$)/i.test(command);
+  const [program, script] = command.trim().split(/\s+/u);
+  if (program === undefined) return false;
+  const name = (word: string) => word.slice(word.lastIndexOf('/') + 1);
+  if (CLAUDE_PROGRAM.test(name(program))) return true;
+  return SCRIPT_RUNNERS.has(name(program)) && script !== undefined && CLAUDE_PROGRAM.test(name(script));
 }
 
 // PID は終了後に OS が別プロセスへ再割り当てることがある。signal 0 だけでは stale な
