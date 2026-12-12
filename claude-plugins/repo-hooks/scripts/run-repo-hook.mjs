@@ -21,7 +21,6 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  candidateRepoRoots,
   chainOf,
   declaresHandler,
   firstTimeInSession,
@@ -29,7 +28,6 @@ import {
   ownersFrom,
   resolveRepoRoots,
   unreadableRepoPaths,
-  untrustedReason,
 } from './lib.mjs';
 import { handleCrashes, list, say, writeError, writeHookOutput } from './message.mjs';
 
@@ -44,19 +42,11 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   if (nativeHooksActive(env.CLAUDE_PROJECT_DIR, env)) return { nothing: 'Claude Code runs the folder hooks in this session' };
   const owners = ownersFrom(env);
   const block = onFailure === 'block';
-  // 信頼しないコミットの設定は、止める hook を消したり条件を変えたり、設定ごと消して対象から外れたりできる。
-  // 止める hook は、設定の有無と中身を読む前に、対象になりうるリポジトリを確かめる。
-  const checked = new Set();
+  // hook を動かすかは、Claude Code や VS Code の Workspace Trust と同じくフォルダ単位で決める（許可した owner のリポジトリ）。
+  // git が読めないと対象を決められず、黙って通るか別のリポジトリで動いてしまう。止める hook は対象を決める前に 1 回だけ確かめる。
   if (block) {
-    // git が読めないと対象を決められず、黙って通るか別のリポジトリで動いてしまう。対象を決める前に 1 回だけ確かめる。
     const [unreadable] = unreadableRepoPaths(input);
     if (unreadable) return { skip: say`git could not read the repository at ${unreadable}`, block };
-    const candidates = [...new Set([...candidateRepoRoots(input, owners), ...resolveRepoRoots(input, owners)])];
-    for (const root of candidates) {
-      const reason = untrustedReason(root);
-      if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
-      checked.add(root);
-    }
   }
   const live = resolveRepoRoots(input, owners);
   const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
@@ -68,19 +58,9 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
     return { skip: say`could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
   }
   const [root] = roots;
-  // 止める hook は設定を読む前に確かめ済み。
-  const reason = checked.has(root) ? null : untrustedReason(root);
-  if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
   // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd のサブモジュールの並びに root があるときだけ cwd で動かし
-  // （root の履歴がサブモジュールのコミットを固定する）、root までの間のリポジトリも owner によらず確かめる。それ以外（root の中に
-  // 置いただけの別のクローンなど）は root の最上位で動かす。動かす場所の作業ツリーはすべて確かめたものにする。
+  // （root の履歴がサブモジュールのコミットを固定する）、それ以外（root の中に置いただけの別のクローンなど）は root の最上位で動かす。
   const cwd = typeof input?.cwd === 'string' && chainOf(input.cwd).includes(root) ? input.cwd : root;
-  for (const repo of chainOf(cwd)) {
-    if (repo === root) break;
-    if (checked.has(repo)) continue;
-    const between = untrustedReason(repo);
-    if (between) return { skip: say`${basename(repo)}: ${between}`, block };
-  }
   return { run: { root, cwd } };
 }
 

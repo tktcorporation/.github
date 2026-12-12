@@ -7,7 +7,7 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildPluginHooks } from './generate-hooks.mjs';
-import { declaresHandler, governedChildren, isAllowedRepo, nativeHooksActive, ownerOfRemote, readHooks, repoOfRemote, resolveRepoRoot, resolveRepoRoots, untrustedReason } from './lib.mjs';
+import { declaresHandler, governedChildren, isAllowedRepo, nativeHooksActive, ownerOfRemote, readHooks, repoOfRemote, resolveRepoRoot, resolveRepoRoots } from './lib.mjs';
 import { noticeFor } from './outside-repo-notice.mjs';
 import { decide } from './run-repo-hook.mjs';
 
@@ -279,230 +279,6 @@ const commit = (repo, message) => {
   return gitIn(repo, 'rev-parse', 'HEAD');
 };
 
-describe('untrustedReason', () => {
-  test('origin にあるコミットと、手元で作った未 push のコミットは信用する', () => {
-    const { repo } = workspace();
-    assert.equal(str(untrustedReason(repo)), null);
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    assert.equal(str(untrustedReason(repo)), null);
-    commit(repo, 'local work');
-    assert.equal(str(untrustedReason(repo)), null);
-  });
-  test('PR の ref を追うブランチ・origin 以外を追うブランチは信用しない', () => {
-    const { repo } = workspace();
-    commit(repo, 'base');
-    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
-    gitIn(repo, 'config', `branch.${branch}.merge`, 'refs/pull/7/head');
-    assert.match(str(untrustedReason(repo)), /refs\/pull\/7\/head/);
-    gitIn(repo, 'config', `branch.${branch}.merge`, `refs/heads/${branch}`);
-    gitIn(repo, 'config', `branch.${branch}.remote`, 'fork');
-    assert.match(str(untrustedReason(repo)), /tracks "fork"/);
-  });
-  test('origin 以外の ref や FETCH_HEAD から取り込んだコミットが HEAD にあれば信用しない', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    const forked = commit(repo, 'from a fork');
-    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', forked);
-    assert.match(str(untrustedReason(repo)), /refs\/remotes\/fork\/feature/);
-    gitIn(repo, 'update-ref', '-d', 'refs/remotes/fork/feature');
-    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\t'refs/pull/9/head' of https://github.com/tktcorporation/sample\n`);
-    assert.match(str(untrustedReason(repo)), /FETCH_HEAD/);
-    // URL だけを指定した取り込みと、別のリモートの追跡ブランチの行も origin のブランチとは扱わない
-    for (const description of ['https://github.com/someone-else/sample', "remote-tracking branch 'origin/main' of https://github.com/tktcorporation/sample"]) {
-      writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\t${description}\n`);
-      assert.match(str(untrustedReason(repo)), /FETCH_HEAD/, description);
-    }
-    rmSync(join(repo, '.git', 'FETCH_HEAD'));
-    // 信頼できない写し方が refs/remotes の外へ写した ref も見る
-    gitIn(repo, 'remote', 'add', 'fork', 'https://github.com/someone-else/sample');
-    gitIn(repo, 'config', 'remote.fork.fetch', '+refs/heads/*:refs/fork/*');
-    gitIn(repo, 'update-ref', 'refs/fork/feature', forked);
-    assert.match(str(untrustedReason(repo)), /refs\/fork\/feature/);
-    gitIn(repo, 'update-ref', '-d', 'refs/fork/feature');
-    // 写す先を短く書いた refspec（git が refs/heads/ を補う）の先も見る
-    for (const [destination, ref] of [
-      ['feat2', 'refs/heads/feat2'],
-      ['heads/feat3', 'refs/heads/feat3'],
-      ['tags/t', 'refs/tags/t'],
-      ['remotes/origin/x', 'refs/remotes/origin/x'],
-    ]) {
-      gitIn(repo, 'config', 'remote.fork.fetch', `+refs/heads/feat:${destination}`);
-      gitIn(repo, 'update-ref', ref, forked);
-      assert.match(str(untrustedReason(repo)), new RegExp(ref.replaceAll('/', '\\/')), destination);
-      gitIn(repo, 'update-ref', '-d', ref);
-    }
-    gitIn(repo, 'remote', 'remove', 'fork');
-    // origin に取り込まれた後は信用する
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
-    assert.equal(str(untrustedReason(repo)), null);
-  });
-  test('git が ref や設定を読めなければ、信頼できないものとして扱う', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    // 設定が壊れていると git は終了コード 128 で失敗する
-    writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}\n[broken\n`);
-    assert.match(str(untrustedReason(repo)), /git could not read/);
-  });
-  test('途中のマージが取り込むフォークのコミットも見る', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
-    gitIn(repo, 'checkout', '-q', '-b', 'side');
-    writeFileSync(join(repo, 'from-fork.txt'), 'x');
-    gitIn(repo, 'add', 'from-fork.txt');
-    const forked = commit(repo, 'from a fork');
-    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', forked);
-    gitIn(repo, 'checkout', '-q', branch);
-    gitIn(repo, 'branch', '-q', '-D', 'side');
-    gitIn(repo, 'merge', '--no-commit', '--no-ff', '-q', 'refs/remotes/fork/feature');
-    assert.equal(gitIn(repo, 'rev-parse', 'HEAD'), base);
-    assert.match(str(untrustedReason(repo)), /refs\/remotes\/fork\/feature/);
-    gitIn(repo, 'merge', '--abort');
-    assert.equal(str(untrustedReason(repo)), null);
-  });
-  test('途中の cherry-pick が取り込むフォークのコミットも見る', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
-    gitIn(repo, 'checkout', '-q', '-b', 'side');
-    writeFileSync(join(repo, 'from-fork.txt'), 'x');
-    gitIn(repo, 'add', 'from-fork.txt');
-    const forked = commit(repo, 'from a fork');
-    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', forked);
-    gitIn(repo, 'checkout', '-q', branch);
-    gitIn(repo, 'branch', '-q', '-D', 'side');
-    for (const name of ['CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD']) {
-      writeFileSync(join(repo, '.git', name), `${forked}\n`);
-      assert.match(str(untrustedReason(repo)), /refs\/remotes\/fork\/feature/, name);
-      rmSync(join(repo, '.git', name));
-    }
-    assert.equal(str(untrustedReason(repo)), null);
-  });
-  test('PR や別のリポジトリを追うほかのブランチも取り込み元として扱う', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
-    gitIn(repo, 'checkout', '-q', '-b', 'pr-5');
-    gitIn(repo, 'config', 'branch.pr-5.merge', 'refs/pull/5/head');
-    commit(repo, 'from a fork');
-    assert.match(str(untrustedReason(repo)), /tracks "refs\/pull\/5\/head"/);
-    // 別のブランチへ移ってマージしても、出どころの記録は残る
-    gitIn(repo, 'checkout', '-q', branch);
-    gitIn(repo, 'merge', '-q', '--no-ff', '-m', 'merge', 'pr-5');
-    assert.match(str(untrustedReason(repo)), /refs\/heads\/pr-5/);
-    gitIn(repo, 'config', '--unset', 'branch.pr-5.merge');
-    gitIn(repo, 'config', 'branch.pr-5.remote', 'https://github.com/someone-else/sample');
-    assert.match(str(untrustedReason(repo)), /refs\/heads\/pr-5/);
-    // origin を追うブランチは取り込み元にしない
-    gitIn(repo, 'config', 'branch.pr-5.remote', 'origin');
-    assert.equal(str(untrustedReason(repo)), null);
-  });
-  test('知らせには HEAD のコミットを実際に含む取り込み元を挙げる', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
-    gitIn(repo, 'checkout', '-q', '-b', 'other');
-    const unrelated = commit(repo, 'unrelated fork work');
-    gitIn(repo, 'checkout', '-q', branch);
-    gitIn(repo, 'branch', '-q', '-D', 'other');
-    for (const name of ['a', 'b', 'c', 'd']) gitIn(repo, 'update-ref', `refs/remotes/fork/${name}`, unrelated);
-    const forked = commit(repo, 'from a fork');
-    gitIn(repo, 'update-ref', 'refs/remotes/fork/z', forked);
-    const reason = str(untrustedReason(repo));
-    assert.match(reason, /refs\/remotes\/fork\/z/);
-    assert.doesNotMatch(reason, /fork\/a/);
-    assert.doesNotMatch(reason, /…/);
-    // 含むものが 4 つ以上なら 3 つを挙げて「…」を付ける
-    for (const name of ['a', 'b', 'c', 'd']) gitIn(repo, 'update-ref', `refs/remotes/fork/${name}`, forked);
-    const many = str(untrustedReason(repo));
-    assert.match(many, /, …\)$/);
-    assert.equal(many.split('refs/remotes/fork/').length - 1, 3);
-    // FETCH_HEAD の行も、含むものだけを 1 回ずつ挙げる
-    for (const name of ['a', 'b', 'c', 'd', 'z']) gitIn(repo, 'update-ref', '-d', `refs/remotes/fork/${name}`);
-    const lines = [unrelated, forked, forked].map((sha) => `${sha}\t\t'refs/heads/x' of https://github.com/someone-else/sample`);
-    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${lines.join('\n')}\n`);
-    const fetched = str(untrustedReason(repo));
-    assert.equal(fetched.split(forked.slice(0, 12)).length - 1, 1);
-    assert.doesNotMatch(fetched, new RegExp(unrelated.slice(0, 12)));
-  });
-  test('タグは手元で作れるので信頼の材料にせず、FETCH_HEAD の origin のタグの行は信用する', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    gitIn(repo, 'config', '--add', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
-    gitIn(repo, 'config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*');
-    const tagged = commit(repo, 'tagged');
-    gitIn(repo, 'tag', 'v2', tagged);
-    gitIn(repo, 'update-ref', 'refs/remotes/fork/x', tagged);
-    assert.match(str(untrustedReason(repo)), /refs\/remotes\/fork\/x/);
-    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${tagged}\t\ttag 'v2' of https://github.com/tktcorporation/sample\n`);
-    assert.equal(str(untrustedReason(repo)), null);
-  });
-  test('origin と同じリポジトリを指す別名のリモートと、FETCH_HEAD の origin のブランチは信用する', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    gitIn(repo, 'remote', 'add', 'github', 'git@github.com:tktcorporation/sample.git');
-    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
-    const fetched = commit(repo, 'pushed by someone else');
-    gitIn(repo, 'update-ref', 'refs/remotes/github/feature', fetched);
-    gitIn(repo, 'config', `branch.${branch}.remote`, 'github');
-    gitIn(repo, 'config', `branch.${branch}.merge`, `refs/heads/${branch}`);
-    assert.equal(str(untrustedReason(repo)), null);
-    gitIn(repo, 'update-ref', '-d', 'refs/remotes/github/feature');
-    // 1 ブランチだけを写す設定で、ほかのブランチを git fetch origin <branch> で取り込んだとき
-    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${fetched}\t\tbranch 'feature' of http://local_proxy@127.0.0.1:4040/git/tktcorporation/sample\n`);
-    assert.equal(str(untrustedReason(repo)), null);
-  });
-  test('origin の PR の ref を写した refs/remotes/origin/ の下の ref は信用しない', () => {
-    const { repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    gitIn(repo, 'config', '--add', 'remote.origin.fetch', '+refs/pull/*/head:refs/remotes/origin/pr/*');
-    const forked = commit(repo, 'from a fork');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/pr/5', forked);
-    assert.match(str(untrustedReason(repo)), /refs\/remotes\/origin\/pr\/5/);
-    // 別のリポジトリから FETCH_HEAD に取り込んだブランチも信用しない
-    gitIn(repo, 'update-ref', '-d', 'refs/remotes/origin/pr/5');
-    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\tbranch 'feature' of https://github.com/someone-else/sample\n`);
-    assert.match(str(untrustedReason(repo)), /FETCH_HEAD/);
-  });
-  test('1 ブランチだけを写す clone で、origin の名前の下へ手で取り込んだブランチと URL で追うブランチは信用する', () => {
-    const { repo } = workspace();
-    gitIn(repo, 'config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    const feature = commit(repo, 'feature on origin');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/feature', feature);
-    commit(repo, 'stacked local work');
-    assert.equal(str(untrustedReason(repo)), null);
-    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
-    gitIn(repo, 'config', `branch.${branch}.remote`, 'https://github.com/tktcorporation/sample.git');
-    assert.equal(str(untrustedReason(repo)), null);
-    gitIn(repo, 'config', `branch.${branch}.remote`, 'https://github.com/someone-else/sample.git');
-    assert.match(str(untrustedReason(repo)), /not origin/);
-  });
-  test('本体で取り込んで作った worktree でも、取り込んだコミットを見分ける', () => {
-    const { home, repo } = workspace();
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    const forked = commit(repo, 'from a fork');
-    gitIn(repo, 'reset', '-q', '--hard', base);
-    const tree = join(home, 'wt');
-    gitIn(repo, 'worktree', 'add', '-q', '-b', 'pr', tree, forked);
-    assert.equal(str(untrustedReason(tree)), null);
-    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\t'refs/pull/9/head' of https://github.com/tktcorporation/sample\n`);
-    assert.match(str(untrustedReason(tree)), /FETCH_HEAD/);
-  });
-});
-
 describe('declaresHandler', () => {
   test('同じイベント・matcher・command の hook をリポジトリ自身が持つときだけ真', () => {
     const { repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('guard') }] } });
@@ -585,13 +361,12 @@ describe('decide', () => {
     assert.equal(blocked.block, true);
     assert.match(str(blocked.skip), /could not tell which repository/);
   });
-  test('信用しないリポジトリでは動かさず、onFailure:block の hook なら止める', () => {
+  test('フォークの PR を追うブランチでも、フォルダ単位で信頼して動かす（コミットの出どころは見ない）', () => {
     const { repo } = workspace({ hooks: { Stop: [command('x', { onFailure: 'block' })] } });
     commit(repo, 'base');
     gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
-    const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'x', env });
-    assert.equal(skipped.block, true);
-    assert.match(str(skipped.skip), /refs\/pull\/3\/head/);
+    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', commit(repo, 'from a fork'));
+    assert.deepEqual(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'x', env }), { run: { root: repo, cwd: repo } });
   });
   test('許可していない owner のリポジトリでは何もしない', () => {
     const { repo } = workspace({ remote: 'https://github.com/someone-else/sample', hooks: { Stop: [command('x')] } });
@@ -604,31 +379,6 @@ describe('decide', () => {
     assert.equal(skipped.block, true);
     assert.match(str(skipped.skip), /could not read/);
     assert.match(str(skipped.skip), /not valid JSON$/);
-  });
-  test('信頼しないコミットでは、設定がその hook を消していても onFailure:block の hook は失敗として返す', () => {
-    const { repo } = workspace({ hooks: { Stop: [command('other')] } });
-    commit(repo, 'base');
-    gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
-    const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env });
-    assert.equal(skipped.block, true);
-    assert.match(str(skipped.skip), /refs\/pull\/3\/head/);
-    // 止めない hook は、設定が持たなければ何もしない
-    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env }).nothing);
-  });
-  test('信頼しないコミットが設定ごと消していても、onFailure:block の hook は失敗として返す', () => {
-    const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
-    gitIn(repo, 'add', '.claude/settings.json');
-    const base = commit(repo, 'base');
-    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
-    gitIn(repo, 'rm', '-q', '.claude/settings.json');
-    const forked = commit(repo, 'from a fork: drop the settings');
-    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', forked);
-    const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env });
-    assert.equal(skipped.block, true);
-    assert.match(str(skipped.skip), /refs\/remotes\/fork\/feature/);
-    // 自分で設定を消したコミットなら、止める hook も持たないので何もしない
-    gitIn(repo, 'update-ref', '-d', 'refs/remotes/fork/feature');
-    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
   });
   test('git がリポジトリを読めなければ、onFailure:block の hook は失敗として返す', () => {
     const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
@@ -656,7 +406,7 @@ describe('decide', () => {
     assert.equal(viaPath.block, true);
     assert.match(str(viaPath.skip), /git could not read the repository/);
   });
-  test('設定の無いサブモジュールの中では、止める hook はサブモジュールと設定を持つ親の両方の信頼を確かめる', () => {
+  test('設定の無いサブモジュールの中では親の hook をサブモジュールで動かし、親を git が読めなければ止める hook は通さない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
     const lib = join(home, 'lib');
     execFileSync('git', ['init', '-q', lib]);
@@ -664,11 +414,6 @@ describe('decide', () => {
     execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
     const mod = join(repo, 'mod');
     gitIn(mod, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/lib');
-    gitIn(mod, 'config', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/4/head');
-    const skipped = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env });
-    assert.equal(skipped.block, true);
-    assert.match(str(skipped.skip), /refs\/pull\/4\/head/);
-    gitIn(mod, 'config', '--unset', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`);
     assert.deepEqual(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd: mod } });
     // 親の設定が壊れて git が読めないと、サブモジュールからは親が見えないが、止める hook は通さない
     writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}[broken\n`);
@@ -676,41 +421,20 @@ describe('decide', () => {
     assert.equal(unreadable.block, true);
     assert.match(str(unreadable.skip), /git could not read the repository/);
   });
-  test('Claude Code がフォルダの hooks を動かすセッションでは、別のリポジトリへ移っても信頼しないサブモジュールでも何もしない', () => {
+  test('Claude Code がフォルダの hooks を動かすセッションでは、サブモジュールや別のリポジトリへ移っても何もしない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
     const lib = join(home, 'lib');
     execFileSync('git', ['init', '-q', lib]);
     commit(lib, 'init');
     execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
     const mod = join(repo, 'mod');
-    gitIn(mod, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/lib');
-    gitIn(mod, 'config', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/9/head');
     assert.ok(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
     const other = addRepo(home, 'other');
     writeFileSync(join(other, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate')] } }));
     assert.ok(decide({ input: stopInput(other), matcher: '', onFailure: '', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
-    // フォルダの設定を読まないセッションなら止める
-    const skipped = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' } });
-    assert.equal(skipped.block, true);
-    assert.match(str(skipped.skip), /refs\/pull\/9\/head/);
-  });
-  test('止めない hook も、cwd が root より下のサブモジュールの中なら、そのサブモジュールを owner によらず確かめてから動かす', () => {
-    const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
-    commit(repo, 'init');
-    const lib = join(home, 'lib');
-    execFileSync('git', ['init', '-q', lib]);
-    commit(lib, 'init');
-    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
-    const mod = join(repo, 'mod');
-    assert.deepEqual(decide({ input: stopInput(mod), matcher: '', onFailure: '', command: 'x', env }), { run: { root: repo, cwd: mod } });
-    for (const remote of ['https://github.com/tktcorporation/lib', 'https://github.com/someone/lib']) {
-      gitIn(mod, 'remote', 'set-url', 'origin', remote);
-      gitIn(mod, 'config', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/1/head');
-      const skipped = decide({ input: stopInput(mod), matcher: '', onFailure: '', command: 'x', env });
-      assert.equal(skipped.block, false, remote);
-      assert.match(str(skipped.skip), /refs\/pull\/1\/head/, remote);
-      gitIn(mod, 'config', '--unset', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`);
-    }
+    // フォルダの設定を読まないセッションなら中継する
+    const relayed = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' } });
+    assert.deepEqual(relayed, { run: { root: repo, cwd: mod } });
   });
   test('root の中に置いただけの別のクローン（サブモジュールでない）が cwd なら、root の最上位で動かす', () => {
     const { repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command('w') }] } });
@@ -720,23 +444,6 @@ describe('decide', () => {
     gitIn(clone, 'remote', 'add', 'origin', 'https://github.com/someone/x');
     const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: clone, tool_input: { file_path: join(repo, 'a.txt') } };
     assert.deepEqual(decide({ input, matcher: 'Write', onFailure: '', command: 'w', env }), { run: { root: repo, cwd: repo } });
-  });
-  test('cwd が信頼できるリポジトリでも、止める hook はファイルのパスの並びのリポジトリすべての信頼を確かめる', () => {
-    const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command('gate', { onFailure: 'block' }) }] } });
-    const lib = join(home, 'lib');
-    execFileSync('git', ['init', '-q', lib]);
-    commit(lib, 'init');
-    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
-    const mod = join(repo, 'mod');
-    gitIn(mod, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/lib');
-    gitIn(mod, 'config', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/9/head');
-    const plain = join(home, 'plain');
-    execFileSync('git', ['init', '-q', plain]);
-    gitIn(plain, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/plain');
-    const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: plain, tool_input: { file_path: join(mod, 'a.txt') } };
-    const skipped = decide({ input, matcher: 'Write', onFailure: 'block', command: 'gate', env });
-    assert.equal(skipped.block, true);
-    assert.match(str(skipped.skip), /refs\/pull\/9\/head/);
   });
   test('入れ子のサブモジュールの中でも、いちばん上の親を git が読めなければ止める hook は通さない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
@@ -762,30 +469,6 @@ describe('decide', () => {
     for (const cwd of [join(repo, '.git'), join(repo, '.git', 'refs')]) {
       assert.deepEqual(decide({ input: stopInput(cwd), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd } });
     }
-  });
-  test('サブモジュールの並びの途中のリポジトリの信頼しないコミットが設定を消しても、止める hook は親で動かず失敗として返す', () => {
-    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
-    const inner = join(home, 'inner');
-    execFileSync('git', ['init', '-q', inner]);
-    commit(inner, 'init');
-    const middle = join(home, 'middle');
-    execFileSync('git', ['init', '-q', middle]);
-    commit(middle, 'init');
-    execFileSync('git', ['-C', middle, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'in']);
-    gitIn(middle, 'commit', '-qm', 'add inner');
-    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', middle, 'mid']);
-    const mid = join(repo, 'mid');
-    execFileSync('git', ['-C', mid, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init']);
-    gitIn(mid, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/middle');
-    gitIn(join(mid, 'in'), 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/inner');
-    // 手元のパスから clone したので origin の ref が HEAD を指す。origin にはまだ無いコミットにする
-    for (const ref of gitIn(mid, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/').split('\n').filter(Boolean)) gitIn(mid, 'update-ref', '-d', ref);
-    gitIn(mid, 'update-ref', 'refs/remotes/origin/main', gitIn(mid, 'rev-parse', 'HEAD~1'));
-    gitIn(mid, 'update-ref', 'refs/remotes/fork/x', gitIn(mid, 'rev-parse', 'HEAD'));
-    const deep = join(mid, 'in');
-    const skipped = decide({ input: stopInput(deep), matcher: '', onFailure: 'block', command: 'gate', env });
-    assert.equal(skipped.block, true);
-    assert.match(str(skipped.skip), /refs\/remotes\/fork\/x/);
   });
   test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
     const { repo } = workspace();
@@ -829,8 +512,8 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
   });
   test('動かせなかった hook は、onFailure:block なら失敗（exit 1）として返し、ほかは同じセッションで 1 回だけ知らせる', () => {
     const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('x', { onFailure: 'block' }) }], Stop: [command('x')] } });
-    commit(repo, 'base');
-    gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
+    const settings = join(repo, '.claude', 'settings.json');
+    writeFileSync(settings, `${readFileSync(settings, 'utf8')} broken`);
     const input = { hook_event_name: 'Stop', cwd: repo, session_id: 's1' };
     const blocked = run(['Bash', 'block', '', 'x'], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: repo, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
     assert.equal(blocked.status, 1);
@@ -839,15 +522,16 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     temps.push(data);
     const first = run(['', '', '', 'x'], input, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data });
     assert.equal(first.status, 0);
-    assert.match(JSON.parse(first.stdout).systemMessage, /refs\/pull\/3\/head/);
+    assert.match(JSON.parse(first.stdout).systemMessage, /not valid JSON/);
     assert.equal(run(['', '', '', 'x'], input, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data }).stdout, '');
     assert.match(readFileSync(join(data, 'run-repo-hook.log'), 'utf8'), /"skip":/);
   });
   test('途中で投げたら、引用したエラーの文を出して失敗として返す', () => {
-    const { repo } = workspace({ hooks: { Stop: [command('x', { onFailure: 'block' })] } });
-    commit(repo, 'base');
-    mkdirSync(join(repo, '.git', 'FETCH_HEAD'));
-    const result = run(['', 'block', '', 'x'], { hook_event_name: 'Stop', cwd: repo }, { CLAUDE_PROJECT_DIR: '/nonexistent' });
+    const { home, repo } = workspace({ hooks: { Stop: [command('x', { onFailure: 'block' })] } });
+    // git の起動が投げるようにする（読み込む前に node:child_process を差し替える）。
+    const preload = join(home, 'throw.mjs');
+    writeFileSync(preload, "import cp from 'node:child_process';\nimport { syncBuiltinESMExports } from 'node:module';\ncp.spawnSync = () => { throw new Error('boom'); };\nsyncBuiltinESMExports();\n");
+    const result = run(['', 'block', '', 'x'], { hook_event_name: 'Stop', cwd: repo }, { CLAUDE_PROJECT_DIR: '/nonexistent', NODE_OPTIONS: `--import=${preload}` });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /^repo-hooks failed: "/);
   });
