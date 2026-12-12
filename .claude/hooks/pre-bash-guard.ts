@@ -26,6 +26,7 @@ import {
   gitTarget,
   parseCommands,
   wordValue,
+  worktreeAddDestination,
   type ShellWord,
   type SimpleCommand,
 } from './command-parse.ts';
@@ -326,7 +327,8 @@ for (const entry of commands) {
   if (!entry.direct || entry.name !== 'git') continue;
   const target = gitTarget(entry);
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
-  const path = wordValue(target.args[1]);
+  // -b <branch> などの値付きオプションを読み飛ばして作成先を読む。読めない書き方は main と同じく止める
+  const path = worktreeAddDestination(target.args.slice(1))?.replace(/^\.\//u, '');
   if (path === undefined || !path.startsWith('.claude/worktrees/'))
     block('worktreeは.claude/worktrees/配下に作成してください。');
 }
