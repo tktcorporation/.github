@@ -116,6 +116,7 @@ describe('isClaudeScriptCommand', () => {
     expect(isClaudeScriptCommand('node /usr/local/bin/claude --resume x', files('/usr/local/bin/claude'))).toBe(
       true,
     );
+    expect(isClaudeScriptCommand('claude --resume x', files())).toBe(true);
     const spaced = '/Users/a/Application Support/bin/claude';
     expect(isClaudeScriptCommand(`node ${spaced} -p`, files(spaced))).toBe(true);
   });
