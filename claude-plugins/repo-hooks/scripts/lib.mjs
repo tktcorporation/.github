@@ -117,16 +117,36 @@ export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, home = process.
     .map((entry) => join(cwd, entry.name))
     .filter((dir) => existsSync(join(dir, '.git')) && hasRepoSettings(dir) && isAllowedRepo(dir, owners));
   const named = namedGitHubRepo(toolInput);
-  if (named) repos = repos.filter((dir) => repoOfRemote(git(dir, ['remote', 'get-url', 'origin'])) === named);
+  if (named) {
+    // 手元に無いリポジトリの名指しで候補を空にすると、ゲートが動かないまま通る。そのときは絞らない。
+    const matching = repos.filter((dir) => repoOfRemote(git(dir, ['remote', 'get-url', 'origin'])) === named);
+    if (matching.length > 0) repos = matching;
+  }
   return repos.map((dir) => git(dir, ['rev-parse', '--show-toplevel']) ?? dir);
 }
 
-/** MCP の GitHub のツールなどが名指しするリポジトリ（owner/repo を小文字で）。無ければ null。 */
-function namedGitHubRepo(toolInput) {
-  const full = typeof toolInput.repository_full_name === 'string' ? toolInput.repository_full_name : null;
-  const pair = typeof toolInput.owner === 'string' && typeof toolInput.repo === 'string' ? `${toolInput.owner}/${toolInput.repo}` : null;
-  const name = full ?? pair;
-  return name && /^[^/\s]+\/[^/\s]+$/.test(name) ? name.toLowerCase() : null;
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+
+/**
+ * ツールの入力が名指しする GitHub のリポジトリ（owner/repo を小文字で）。MCP の GitHub のツールの別名
+ * （owner と repo・repository_full_name・repo_full_name）と、Bash の gh の -R・--repo・`gh api repos/<owner>/<repo>`
+ * を読む。名指しが無いか食い違えば null（絞らない）。
+ */
+export function namedGitHubRepo(toolInput) {
+  const names = [toolInput.repository_full_name, toolInput.repo_full_name].filter((value) => value !== undefined);
+  if (toolInput.owner !== undefined || toolInput.repo !== undefined) {
+    // 片方だけなら名指しとして読めないので、絞らない（null）に倒す。
+    names.push(typeof toolInput.owner === 'string' && typeof toolInput.repo === 'string' ? `${toolInput.owner}/${toolInput.repo}` : null);
+  }
+  if (typeof toolInput.command === 'string') {
+    for (const match of toolInput.command.matchAll(/(?:^|\s)(?:-R|--repo)(?:\s+|=)["']?([^\s"']+)/g)) {
+      names.push(match[1].split('/').slice(-2).join('/'));
+    }
+    for (const match of toolInput.command.matchAll(/\brepos\/([\w.-]+\/[\w.-]+)/g)) names.push(match[1]);
+  }
+  if (names.length === 0 || !names.every((name) => typeof name === 'string' && REPO_NAME.test(name))) return null;
+  const lower = [...new Set(names.map((name) => name.toLowerCase()))];
+  return lower.length === 1 ? lower[0] : null;
 }
 
 /** 対象のリポジトリが 1 つに決まればそれを、決まらなければ null を返す。 */

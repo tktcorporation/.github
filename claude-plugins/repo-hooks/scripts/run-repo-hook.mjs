@@ -31,10 +31,10 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   const errors = [];
   const roots = resolveRepoRoots(input, ownersFrom(env)).filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   const block = onFailure === 'block';
-  if (roots.length === 0) {
-    // 設定を読めないリポジトリは、hook を持つかどうかも分からない。
-    return errors.length > 0 ? { skip: errors.join('; '), block } : { nothing: 'no repository declares this hook' };
-  }
+  // 設定を読めないリポジトリは、hook を持つかどうかも分からない。ほかに hook を持つリポジトリがあっても、
+  // 対象が 1 つに決まったとは言えない。
+  if (errors.length > 0) return { skip: errors.join('; '), block };
+  if (roots.length === 0) return { nothing: 'no repository declares this hook' };
   const live = roots.filter((root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env));
   if (live.length === 0) return { nothing: 'Claude Code runs this repository hook itself' };
   if (live.length > 1) {
@@ -99,6 +99,16 @@ function readStdin() {
   });
 }
 
+/**
+ * 子へ渡す入力。Claude Code 自身がリポジトリの hooks を動かすときは cwd がリポジトリの中なので、入力の cwd も
+ * 実行する作業ディレクトリにそろえる（配布する hook は入力の cwd から作業ツリーを決める）。Bash だけは、コマンドの
+ * 中の相対の cd を実際の cwd から解く必要があるので書き換えない。
+ */
+export function inputForChild(input, raw, cwd) {
+  if (input?.tool_name === 'Bash' || input?.cwd === cwd) return raw;
+  return Buffer.from(JSON.stringify({ ...input, cwd }));
+}
+
 function childEnv(root, env) {
   const next = { ...env, CLAUDE_PROJECT_DIR: root };
   // プラグイン自身の場所はリポジトリの hook に渡さない。
@@ -153,7 +163,7 @@ async function main() {
   child.stdin.on('error', () => {
     // hook が入力を読まずに終わっても失敗にしない
   });
-  child.stdin.end(raw);
+  child.stdin.end(inputForChild(input, raw, cwd));
   child.on('error', (error) => {
     process.stderr.write(`repo-hooks could not start the hook: ${error?.message ?? error}\n`);
     process.exit(1);

@@ -7,7 +7,7 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildPluginHooks } from './generate-hooks.mjs';
-import { declaresHandler, isAllowedRepo, nativeHooksActive, ownerOfRemote, readHooks, repoOfRemote, resolveRepoRoot, untrustedReason } from './lib.mjs';
+import { declaresHandler, isAllowedRepo, namedGitHubRepo, nativeHooksActive, ownerOfRemote, readHooks, repoOfRemote, resolveRepoRoot, untrustedReason } from './lib.mjs';
 import { decide } from './run-repo-hook.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
@@ -339,6 +339,20 @@ describe('declaresHandler', () => {
   });
 });
 
+describe('namedGitHubRepo', () => {
+  test('MCP の別名と gh の -R・--repo・repos/ を読み、食い違えば null', () => {
+    assert.equal(namedGitHubRepo({ owner: 'Tkt', repo: 'A' }), 'tkt/a');
+    assert.equal(namedGitHubRepo({ repo_full_name: 'tkt/a', repository_full_name: 'tkt/a' }), 'tkt/a');
+    assert.equal(namedGitHubRepo({ owner: 'tkt', repo: 'a', repo_full_name: 'tkt/b' }), null);
+    assert.equal(namedGitHubRepo({ owner: 'tkt' }), null);
+    assert.equal(namedGitHubRepo({ command: 'gh pr create -R github.com/tkt/a --head x' }), 'tkt/a');
+    assert.equal(namedGitHubRepo({ command: 'gh pr view --repo=tkt/a 3' }), 'tkt/a');
+    assert.equal(namedGitHubRepo({ command: 'gh api repos/tkt/a/pulls' }), 'tkt/a');
+    assert.equal(namedGitHubRepo({ command: 'gh api repos/tkt/a/pulls -R tkt/b' }), null);
+    assert.equal(namedGitHubRepo({ command: 'ls' }), null);
+  });
+});
+
 describe('declaresHandler（条件と止め方）', () => {
   test('matcher の省略・空文字・"*" は同じものとして比べる', () => {
     const { repo } = workspace({ hooks: { Stop: [{ matcher: '*', ...command('stop') }] } });
@@ -394,6 +408,19 @@ describe('decide', () => {
     assert.match(undecided.skip, /could not tell which repository/);
     assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'sample' }) }).run?.root, repo);
     assert.equal(decide({ ...args, input: input({ repository_full_name: 'TKTcorporation/Sample' }) }).run?.root, repo);
+    // 手元に無いリポジトリの名指しでは絞らない（候補が 0 になってゲートが動かないまま通らないように）
+    assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'not-cloned' }) }).block, true);
+    // 名指しが食い違えば絞らない
+    assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'sample', repo_full_name: 'tktcorporation/other' }) }).block, true);
+  });
+  test('設定を読めない候補があれば、ほかの候補が hook を持っていても対象が決まらないものとして扱う', () => {
+    const hooks = { Stop: [command('x', { onFailure: 'block' })] };
+    const { home } = workspace({ hooks });
+    const { repo: broken } = workspace({ hooks, home, name: 'broken', remote: 'https://github.com/tktcorporation/broken' });
+    writeFileSync(join(broken, '.claude', 'settings.json'), '{ broken');
+    const skipped = decide({ input: { hook_event_name: 'Stop', cwd: home }, matcher: '', onFailure: 'block', command: 'x', env });
+    assert.equal(skipped.block, true);
+    assert.match(skipped.skip, /could not read/);
   });
   test('信用しないリポジトリでは動かさず、onFailure:block の hook なら止める', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('x', { onFailure: 'block' })] } });
@@ -427,6 +454,12 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     assert.equal(result.status, 2);
     assert.equal(result.stdout, [repo, repo, home, 'ls'].join('|'));
     assert.equal(result.stderr, 'err');
+  });
+  test('Bash 以外では、子が受け取る入力の cwd を実行する作業ディレクトリにそろえる', () => {
+    const cmd = `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).cwd))'`;
+    const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command(cmd) }] } });
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(repo, 'a.txt') } };
+    assert.equal(run(['Write', '', '', cmd], input, { CLAUDE_PROJECT_DIR: home }).stdout, repo);
   });
   test('$CLAUDE_PROJECT_DIR はリポジトリとして sh が展開する', () => {
     const cmd = 'printf %s "$CLAUDE_PROJECT_DIR"/.claude';
@@ -527,7 +560,8 @@ describe('generate-hooks', () => {
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'node ${CLAUDE_PROJECT_DIR}/x.js' }] }] }), /without braces/);
     const withIf = (rule) => buildPluginHooks({ PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'x', if: rule }] }] });
     assert.throws(() => withIf('Edit(src/**)'), /start the path with \*\*\//);
-    for (const rule of ['Edit(*.ts)', 'Edit(**/src/**)', 'Edit(/abs/**)', 'Bash(git push *)']) assert.doesNotThrow(() => withIf(rule), rule);
+    assert.throws(() => withIf('Edit(/src/**)'), /start the path with/);
+    for (const rule of ['Edit(*.ts)', 'Edit(**/src/**)', 'Edit(//abs/**)', 'Edit(~/x/**)', 'Bash(git push *)']) assert.doesNotThrow(() => withIf(rule), rule);
   });
   test('hooks.json は .claude/settings.json から生成したものと一致する', () => {
     const result = spawnSync('node', [join(scripts, 'generate-hooks.mjs'), '--check'], { encoding: 'utf8' });

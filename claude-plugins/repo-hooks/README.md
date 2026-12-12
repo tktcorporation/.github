@@ -17,8 +17,9 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   `node ${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs <matcher> <onFailure> <if> <元の command>` に置き換える。
   matcher の判定、結果のまとめ方、`onFailure: "block"` の扱いは、Claude Code 自身がプラグインの hook として処理する。
 - `scripts/run-repo-hook.mjs` は、入力から対象のリポジトリを決め、**そのリポジトリ自身の設定が同じイベント・matcher・command・
-  `onFailure`・`if` の hook を持つときだけ**、リポジトリを `CLAUDE_PROJECT_DIR` にして `sh -c <command>` で実行する。stdin をそのまま渡し、stdout・stderr・終了コードを
-  そのまま返す。作業ディレクトリは入力の `cwd`（リポジトリの外ならリポジトリの最上位）にする。
+  `onFailure`・`if` の hook を持つときだけ**、リポジトリを `CLAUDE_PROJECT_DIR` にして `sh -c <command>` で実行する。stdout・stderr・終了コードはそのまま返す。
+  作業ディレクトリは入力の `cwd`（リポジトリの外ならリポジトリの最上位）にし、stdin の入力の `cwd` もその作業ディレクトリに書き換えて渡す。
+  Bash のツールの入力だけは、コマンドが走る場所を表すので元の `cwd` のまま渡す。
   - 配布がまだ届いていないリポジトリや、hook を外したり条件を変えたりしたリポジトリでは何もしない。動くのは、配布元とリポジトリの
     両方に同じ形である hook だけになる（matcher の省略・空文字・`*` は同じものとして比べる）。
   - 止められたら（SIGTERM・SIGINT・SIGHUP）、子を孫プロセスごと止める。子が終われば、孫プロセスが残っていてもすぐ終える。
@@ -32,10 +33,12 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 - `cwd` がそうしたリポジトリの中なら、ほかのリポジトリを触る呼び出しでもそのリポジトリにする（Claude Code もセッションのディレクトリの
   設定で動く）。
 - `cwd` がリポジトリの外なら、ツールが触るファイルと、Bash のコマンドの中の `cd`・`git -C` の行き先から集める。どれにも当たらなければ、
-  `cwd` の直下のそうしたリポジトリを候補にし、ツールの入力が GitHub のリポジトリ（`owner` と `repo`、`repository_full_name`）を名指しすれば
-  origin がそれに当たるものに絞る。
+  `cwd` の直下のそうしたリポジトリを候補にする。
+- ツールの入力が GitHub のリポジトリを名指しすれば、候補を origin がそれに当たるものに絞る。読む名指しは、MCP の `owner` と `repo`・
+  `repository_full_name`・`repo_full_name` と、Bash の gh の `-R`・`--repo`・`repos/<owner>/<repo>`。名指しが食い違う、手元に無い
+  リポジトリを名指す、のどちらかなら絞らない。
   - 同じ hook を持つ候補が 2 つ以上残れば、どれか 1 つで動かすと残りの検査が外れるので動かさない（下の「動かせなかったとき」）。
-- 実行するのは、`origin` が `github.com/tktcorporation/` か、クラウド環境の git の中継（`localhost` の `/git/tktcorporation/`）のリポジトリだけ
+- 実行するのは、`origin` が `github.com/tktcorporation/` か、クラウド環境の git の中継（`localhost` か `127.0.0.1` の `/git/tktcorporation/` か `/git/github.com/tktcorporation/`）のリポジトリだけ
   （owner は `REPO_HOOKS_OWNERS` で変えられる）。
 - 実行する command は配布元の設定に書いたものなので、リポジトリの設定から任意のコマンドが実行されることはない。ただし command が呼ぶ
   スクリプトはチェックアウト中の作業ツリーのものなので、フォークからの PR のブランチのスクリプトを誰の確認も無く動かさないよう、
@@ -49,8 +52,8 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 
 設定を読めない、対象のリポジトリが 1 つに決まらない、信頼しないコミットがある、のどれかで動かせなかったときは、
 配布元の hook が `onFailure: "block"` なら失敗（exit 1）として返す。止めるかどうかは、Claude Code がその hook の `onFailure` に従って
-イベントごとに決める（`Stop` や `async` の hook では止めない）。ほかの hook では `systemMessage` で知らせる（同じ理由の知らせは同じ
-セッションで 1 回だけ）。
+イベントごとに決める（`Stop` や `async` の hook では止めない）。ほかの hook では `systemMessage` で知らせるだけで、ツールの呼び出しは止めない（同じ理由の知らせは同じセッションで 1 回だけ）。
+複数のリポジトリが並ぶ場所から `cd` せずに gh を呼ぶと、`-R` が無ければ対象が決まらず、`block` でない検査はこの知らせだけになる。
 
 ## 限界
 
@@ -58,14 +61,21 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 - 生成するのは `command` 型の hook だけ。ほかの型や、写し方を決めていないキーを持つ hook があると生成を止める。次の場合も止める。
   - command に `${CLAUDE_PROJECT_DIR}` のような波括弧付きの置き換えがある。Claude Code がプラグインの hook の command と args の中で
     セッションの値へ置き換えてしまうため（プラグインの manifest の文書）。波括弧なしの `$CLAUDE_PROJECT_DIR` は sh がリポジトリの値で展開する。
-  - ファイルのツールの `if` が `src/**` のような相対パスを持つ。`if` のパスはセッションの作業ディレクトリを基準に当たり（hooks の文書）、
-    クラウドのスレッドはリポジトリの外で始まるため。`**/src/**` のように書く。
+  - ファイルのツールの `if` が `src/**` や `/src/**` のようなパスを持つ。`if` のパスは、相対なら作業ディレクトリ、`/` 1 つで始まれば
+    設定ファイルの場所を基準に当たり（hooks の文書）、クラウドのスレッドはリポジトリの外で始まり、生成した hook はプラグインの中にあるため。
+    `**/src/**`（どの深さでも）か `//abs/**`（絶対パス）で書く。
 - 取り込んだコミットの見分けは手元の git の記録による。取り込んだ後に `FETCH_HEAD` が上書きされた、パッチを当てた、作業ツリーに
-  直接書いた、などの場合は見分けられない。hooks は検査の早期の知らせで、守るべき規則の最終的な強制は CI の必須チェックで行う。
+  直接書いた、手で `git fetch origin pull/<n>/head:refs/remotes/origin/<名前>` のように origin の名前の下へ取り込んだ、などの場合は
+  見分けられない。hooks は検査の早期の知らせで、守るべき規則の最終的な強制は CI の必須チェックで行う。
 - ラッパーが SIGKILL で止められると、子とその下のプロセスは止められずに残る。
 - hook 1 つごとに node のプロセスが 1 つ起動し、対象のリポジトリを判定し直す。その時間は写した `timeout` の中に入る。
 - `/cd` でリポジトリへ移ったセッションでは、Claude Code 自身もリポジトリの hooks を読むので二重に動きうる。
 - エラーの表示には `[plugin:repo-hooks]` が付く。
+- Linux と macOS だけで動く（`sh` とプロセスグループを使う）。
+- クラウドのスレッドで Claude Code 自身がリポジトリの hooks を読んでいないことは、文書に無い環境変数
+  `CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS=0` で判定する（クラウドのスレッドで確かめた値）。この変数が無くなり、かつ
+  `CLAUDE_PROJECT_DIR` がリポジトリの中を指す環境では、Claude Code が読んでいるものと見なして動かさない。Claude Code の更新後は
+  ログで発火を確かめる。
 
 ## 有効にする手順
 
