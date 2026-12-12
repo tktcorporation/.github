@@ -21,7 +21,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { declaresHandler, firstTimeInSession, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, untrustedReason } from './lib.mjs';
-import { list, say, writeError, writeHookOutput } from './message.mjs';
+import { handleCrashes, list, say, writeError, writeHookOutput } from './message.mjs';
 
 /**
  * 入力と引数から、何をするかを決める。実行はしない。
@@ -158,4 +158,4 @@ function realpathOrNull(path) {
 }
 
 // symlink 越しに起動されても main を動かす。
-if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main();
+if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main().catch(handleCrashes(1));

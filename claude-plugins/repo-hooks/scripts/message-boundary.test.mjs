@@ -33,8 +33,22 @@ export function violations(source) {
     const operands = [sum.field('left'), sum.field('right')];
     if (operands.some((operand) => (operand?.kind() === 'string' || operand?.kind() === 'template_string') && prose(operand.text()))) at(sum, 'build sentences with say``, not +');
   }
-  for (const write of root.findAll({ rule: { any: [{ pattern: 'process.stdout.write($$$)' }, { pattern: 'process.stderr.write($$$)' }, { pattern: 'console.$M($$$)' }] } })) {
-    at(write, 'write output with writeError or writeHookOutput');
+  const writers = {
+    any: [
+      { pattern: 'process.stdout' },
+      { pattern: 'process.stderr' },
+      { pattern: 'process.emitWarning' },
+      { kind: 'identifier', regex: '^(console|writeSync)$' },
+      { kind: 'shorthand_property_identifier_pattern', regex: '^(stdout|stderr)$' },
+    ],
+  };
+  for (const write of root.findAll({ rule: writers })) at(write, 'write output with writeError or writeHookOutput');
+  // say を関数として呼んだり別名にしたりすると、引用しない Message を作れる（実行時にも止めるが、書いた時点で落とす）。
+  for (const name of root.findAll({ rule: { kind: 'identifier', regex: '^say$' } })) {
+    const parent = name.parent();
+    if (parent?.kind() === 'import_specifier') continue;
+    const tag = parent?.kind() === 'call_expression' && parent.field('function')?.id() === name.id() && parent.field('arguments')?.kind() === 'template_string';
+    if (!tag) at(name, 'use say only as a template tag');
   }
   return found;
 }
@@ -59,6 +73,8 @@ describe('文の組み立て', () => {
     assert.equal(violations('const a = other`the branch ${b}`;').length, 1);
     assert.equal(violations("const a = 'the branch ' + b;").length, 1);
     assert.equal(violations('process.stderr.write(x); process.stdout.write(y); console.error(z);').length, 3);
+    assert.equal(violations('writeSync(2, x); process.stdout.end(x); const { stderr } = process; process.emitWarning(x);').length, 4);
+    assert.equal(violations('const m = say([raw]); const f = say;').length, 2);
     assert.deepEqual(violations('const a = say`the branch ${b}`; const r = `branch.${b}.merge`; writeError(a);'), []);
   });
 });
@@ -77,7 +93,12 @@ describe('message.mjs', () => {
     assert.equal(cdCommand('/w/a\nb'), null);
     assert.equal(cdCommand('/w/a`b'), null);
   });
-  test('書き出しは say で作った文だけを受け付ける', () => {
+  test('書き出しは say で作った文だけを受け付け、say はタグとしてだけ使える', () => {
     assert.throws(() => writeError('plain text'), TypeError);
+    assert.throws(() => say(['raw text']), TypeError);
+  });
+  test('双方向の制御文字と C1 制御文字も逃がし、そのパスでは cd の例を作らない', () => {
+    assert.equal(String(say`${'a\u202eb\u0085c\u2066d'}`), '"a\\u202eb\\u0085c\\u2066d"');
+    assert.equal(cdCommand('/w/a\u202eb'), null);
   });
 });

@@ -310,7 +310,11 @@ export function untrustedReason(root) {
       .filter(Boolean)
       .map(([, source, destination]) => ({ pattern: refPattern(destination), trusted: names.includes(name) && source.startsWith('refs/heads/') })),
   );
-  const refs = (git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/pull']) ?? '').split('\n').filter(Boolean);
+  // refs/remotes と refs/pull に加えて、信頼できない写し方が写す先の ref は名前空間によらず見る（+refs/heads/*:refs/fork/* など）。
+  const untrustedMappings = mappings.filter((mapping) => !mapping.trusted);
+  const refs = (git(root, ['for-each-ref', '--format=%(refname)']) ?? '')
+    .split('\n')
+    .filter((ref) => ref.startsWith('refs/remotes/') || ref.startsWith('refs/pull/') || untrustedMappings.some((mapping) => mapping.pattern.test(ref)));
   // origin と同じリポジトリのリモートの名前の下の ref は、信頼できない写し方（refs/pull/*/head を
   // refs/remotes/origin/pr/* へ写すなど）が設定に無ければ信頼する。1 ブランチだけを写す clone で
   // `git fetch origin <branch>:refs/remotes/origin/<branch>` と取り込んだブランチも、refspec に無いが信頼する。

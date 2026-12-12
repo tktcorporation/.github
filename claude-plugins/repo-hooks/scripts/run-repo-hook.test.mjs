@@ -307,6 +307,14 @@ describe('untrustedReason', () => {
       writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\t${description}\n`);
       assert.match(str(untrustedReason(repo)), /FETCH_HEAD/, description);
     }
+    rmSync(join(repo, '.git', 'FETCH_HEAD'));
+    // 信頼できない写し方が refs/remotes の外へ写した ref も見る
+    gitIn(repo, 'remote', 'add', 'fork', 'https://github.com/someone-else/sample');
+    gitIn(repo, 'config', 'remote.fork.fetch', '+refs/heads/*:refs/fork/*');
+    gitIn(repo, 'update-ref', 'refs/fork/feature', forked);
+    assert.match(str(untrustedReason(repo)), /refs\/fork\/feature/);
+    gitIn(repo, 'update-ref', '-d', 'refs/fork/feature');
+    gitIn(repo, 'remote', 'remove', 'fork');
     // origin に取り込まれた後は信用する
     gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
     assert.equal(str(untrustedReason(repo)), null);
@@ -536,6 +544,14 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     assert.match(JSON.parse(first.stdout).systemMessage, /refs\/pull\/3\/head/);
     assert.equal(run(['', '', '', 'x'], input, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data }).stdout, '');
     assert.match(readFileSync(join(data, 'run-repo-hook.log'), 'utf8'), /"skip":/);
+  });
+  test('途中で投げたら、引用したエラーの文を出して失敗として返す', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('x', { onFailure: 'block' })] } });
+    commit(repo, 'base');
+    mkdirSync(join(repo, '.git', 'FETCH_HEAD'));
+    const result = run(['', 'block', '', 'x'], { hook_event_name: 'Stop', cwd: repo }, { CLAUDE_PROJECT_DIR: '/nonexistent' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^repo-hooks failed: "/);
   });
   test('リポジトリが持たない hook は何も出さずに成功する', () => {
     const { home } = workspace({ hooks: { Stop: [command('x')] } });

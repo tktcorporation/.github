@@ -11,7 +11,7 @@ import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { firstTimeInSession, governedChildren, ownersFrom, resolveRepoRoots } from './lib.mjs';
-import { cdCommand, list, say, writeHookOutput } from './message.mjs';
+import { cdCommand, handleCrashes, list, say, writeHookOutput } from './message.mjs';
 
 /** git か gh をコマンドとして含むか。どのリポジトリかは読まない（知らせるかどうかだけに使う）。 */
 const GIT_OR_GH = /(?:^|[\s;&|(`$/"'])(?:git|gh)(?=[\s;&|)"']|$)/;
@@ -58,4 +58,4 @@ function realpathOrNull(path) {
   }
 }
 
-if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main();
+if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main().catch(handleCrashes(0, { quiet: true }));
