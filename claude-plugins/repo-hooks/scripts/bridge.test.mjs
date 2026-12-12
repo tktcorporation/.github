@@ -109,6 +109,35 @@ describe('resolveRepoRoot', () => {
     assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `cd ${bare} && gh pr create` } }), repo);
     assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(bare, 'a.ts') } }), repo);
   });
+  test('許可していないリポジトリや先頭以外の git -C を指しても、cwd のリポジトリの hooks を使う', () => {
+    const { home, repo } = workspace();
+    const foreign = join(home, 'foreign');
+    mkdirSync(join(foreign, '.claude'), { recursive: true });
+    execFileSync('git', ['init', '-q', foreign]);
+    execFileSync('git', ['-C', foreign, 'remote', 'add', 'origin', 'https://github.com/someone-else/foreign']);
+    writeFileSync(join(foreign, '.claude', 'settings.json'), '{}');
+    const other = join(home, 'other');
+    mkdirSync(join(other, '.claude'), { recursive: true });
+    execFileSync('git', ['init', '-q', other]);
+    execFileSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/other']);
+    writeFileSync(join(other, '.claude', 'settings.json'), '{}');
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `git -C ${foreign} log -1 >/dev/null; git push` } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `cd ${foreign}; cd ${repo}; git push` } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(foreign, 'a.ts') } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `ls; git -C ${other} status; git push` } }), repo);
+  });
+  test('設定を持つサードパーティのサブモジュールの中なら、親のリポジトリを使う', () => {
+    const { home, repo } = workspace();
+    const lib = join(home, 'lib');
+    execFileSync('git', ['init', '-q', lib]);
+    mkdirSync(join(lib, '.claude'));
+    writeFileSync(join(lib, '.claude', 'settings.json'), '{}');
+    execFileSync('git', ['-C', lib, 'add', '.']);
+    execFileSync('git', ['-C', lib, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init']);
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
+    execFileSync('git', ['-C', join(repo, 'mod'), 'remote', 'set-url', 'origin', 'https://github.com/someone-else/lib']);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(repo, 'mod', 'a.ts') } }), repo);
+  });
   test('設定が settings.local.json だけでも見つける', () => {
     const { home, repo } = workspace();
     rmSync(join(repo, '.claude', 'settings.json'));
@@ -342,7 +371,7 @@ describe('mergeResults', () => {
     );
     assert.deepEqual(denies.hookSpecificOutput.decision, { behavior: 'deny', message: 'one\n\ntwo', interrupt: true });
   });
-  test('型の違う項目はその hook の分だけ捨て、ほかの hook の deny は残す', () => {
+  test('型の違う項目を持つ出力は丸ごと失敗にし、ほかの hook の deny は残す', () => {
     const merged = JSON.parse(
       mergeResults('PreToolUse', [
         ok(JSON.stringify({ terminalSequence: 1, hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: 'oops' } })),
@@ -350,12 +379,21 @@ describe('mergeResults', () => {
       ]).stdout,
     );
     assert.deepEqual(merged.hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' });
-    assert.match(merged.systemMessage, /updatedInput of the wrong type/);
+    assert.match(merged.systemMessage, /does not match the schema/);
+    const gate = { entry: { command: 'gate', onFailure: 'block' }, code: 0, stdout: JSON.stringify({ continue: 'no' }), stderr: '', timedOut: false };
+    assert.equal(JSON.parse(mergeResults('PreToolUse', [gate]).stdout).hookSpecificOutput.permissionDecision, 'deny');
+  });
+  test('出力を握ったままの孫プロセスを残した hook は、allow を出していても止める', () => {
+    const allow = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
+    const quiet = { entry: { command: 'x' }, code: 0, stdout: allow, stderr: '', timedOut: false, quiet: true };
+    const merged = JSON.parse(mergeResults('PreToolUse', [quiet]).stdout);
+    assert.equal(merged.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(merged.hookSpecificOutput.permissionDecisionReason, /stdio went quiet/);
   });
   test('別のイベントの hookSpecificOutput は使わない', () => {
     const merged = JSON.parse(mergeResults('PreToolUse', [ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', permissionDecision: 'allow' } }))]).stdout);
     assert.equal(merged.hookSpecificOutput, undefined);
-    assert.match(merged.systemMessage, /for PostToolUse on PreToolUse/);
+    assert.match(merged.systemMessage, /hookEventName PostToolUse on PreToolUse/);
   });
   test('Bash の matcher だけで Monitor に当たった hook の allow と updatedInput は効かせない', () => {
     const asBash = { entry: { command: 'x', [AS_BASH]: true }, code: 0, stderr: '', timedOut: false };
@@ -497,7 +535,14 @@ describe('bridge（子プロセスを実際に走らせる）', () => {
     });
     const result = await bridge({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { file_path: join(repo, 'a.ts') } }, {});
     assert.deepEqual(result, { exitCode: 0, stdout: '', stderr: '' });
-    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(repo, 'a.ts') } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(repo, 'a.ts') } }), null);
+  });
+  test('hook はカレントディレクトリで動かす', async () => {
+    const { repo } = workspace({ hooks: { Stop: [command('node -e \'process.stdout.write(JSON.stringify({systemMessage:process.cwd()}))\'')] } });
+    const sub = join(repo, 'sub');
+    mkdirSync(sub);
+    const result = await bridge({ hook_event_name: 'Stop', cwd: sub }, {});
+    assert.equal(JSON.parse(result.stdout).systemMessage, sub);
   });
   test('リポジトリで始めたセッションでは実行しない（Claude Code 自身が動かす）', async () => {
     const { repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('exit 2') }] } });
