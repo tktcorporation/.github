@@ -190,7 +190,8 @@ export function readHooks(root, errors = []) {
     try {
       settings = JSON.parse(readFileSync(file, 'utf8'));
     } catch (error) {
-      errors.push(`repo-hooks could not read ${file}, so none of its hooks ran: ${error?.message ?? error}`);
+      // JSON.parse のメッセージはファイルの中身を引用するので載せない（信頼しないコミットの文字が Claude へ届く）。
+      errors.push(`repo-hooks could not read ${file}, so none of its hooks ran: it is not valid JSON`);
       continue;
     }
     if (typeof settings?.disableAllHooks === 'boolean') disabled = settings.disableAllHooks;
@@ -286,7 +287,7 @@ function originRemotes(root) {
  * フォークのコミットを含むので信頼しない。セッションの中で作って未 push のコミットはどこからも取り込んでいないので、動かす。
  */
 /** 知らせに載せる、ほかの人が名付けうる文字列（ブランチ名・リモート）。記号と長さを絞る。 */
-function shown(text) {
+export function shown(text) {
   const plain = String(text).replace(/[^\w./:@-]/g, '?');
   return plain.length > 80 ? `${plain.slice(0, 80)}…` : plain;
 }

@@ -145,6 +145,12 @@ describe('outside-repo-notice', () => {
     assert.ok(text.includes(JSON.stringify("a$b'c")), text);
     assert.ok(!text.includes('\n'), text);
   });
+  test('改行やバッククォートを含むパスは cd の例に載せない', () => {
+    const { home } = workspace({ name: 'a`b' });
+    const text = noticeFor({ tool_name: 'Bash', cwd: home, tool_input: { command: 'git push' } }, {});
+    assert.ok(text.includes('`cd` into the repository'), text);
+    assert.ok(text.includes(JSON.stringify('a`b')), text);
+  });
   test('存在しない cwd・相対パスの cwd では候補を出さない', () => {
     assert.deepEqual(governedChildren('/nonexistent/place'), []);
     assert.deepEqual(governedChildren('relative/place'), []);
@@ -293,6 +299,11 @@ describe('untrustedReason', () => {
     gitIn(repo, 'update-ref', '-d', 'refs/remotes/fork/feature');
     writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\t'refs/pull/9/head' of https://github.com/tktcorporation/sample\n`);
     assert.match(untrustedReason(repo), /FETCH_HEAD/);
+    // URL だけを指定した取り込みと、別のリモートの追跡ブランチの行も origin のブランチとは扱わない
+    for (const description of ['https://github.com/someone-else/sample', "remote-tracking branch 'origin/main' of https://github.com/tktcorporation/sample"]) {
+      writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\t${description}\n`);
+      assert.match(untrustedReason(repo), /FETCH_HEAD/, description);
+    }
     // origin に取り込まれた後は信用する
     gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
     assert.equal(untrustedReason(repo), null);
@@ -455,6 +466,17 @@ describe('decide', () => {
     const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'x', env });
     assert.equal(skipped.block, true);
     assert.match(skipped.skip, /could not read/);
+    assert.match(skipped.skip, /not valid JSON$/);
+  });
+  test('信頼しないコミットでは、設定がその hook を消していても onFailure:block の hook は失敗として返す', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('other')] } });
+    commit(repo, 'base');
+    gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
+    const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.equal(skipped.block, true);
+    assert.match(skipped.skip, /refs\/pull\/3\/head/);
+    // 止めない hook は、設定が持たなければ何もしない
+    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env }).nothing);
   });
   test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
     const { repo } = workspace();
@@ -477,7 +499,15 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     assert.equal(result.stdout, [repo, sub, sub, 'ls'].join('|'));
     assert.equal(result.stderr, 'err');
   });
-  test('Bash 以外では、子が受け取る入力の cwd を実行する作業ディレクトリにそろえる', () => {
+  test('リポジトリの hook にはプラグイン自身の場所を渡さない', () => {
+    const cmd = `node -e 'process.stdout.write(JSON.stringify([process.env.CLAUDE_PROJECT_DIR, process.env.CLAUDE_PLUGIN_ROOT ?? null, process.env.CLAUDE_PLUGIN_DATA ?? null]))'`;
+    const { repo } = workspace({ hooks: { Stop: [command(cmd)] } });
+    const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
+    temps.push(data);
+    const result = run(['', '', '', cmd], { hook_event_name: 'Stop', cwd: repo }, { CLAUDE_PROJECT_DIR: '/nonexistent', CLAUDE_PLUGIN_ROOT: scripts, CLAUDE_PLUGIN_DATA: data });
+    assert.deepEqual(JSON.parse(result.stdout), [repo, null, null]);
+  });
+  test('ファイルのパスでリポジトリを決めたときは、子が受け取る入力の cwd を実行する作業ディレクトリにそろえる', () => {
     const cmd = `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).cwd))'`;
     const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command(cmd) }] } });
     const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(repo, 'a.txt') } };

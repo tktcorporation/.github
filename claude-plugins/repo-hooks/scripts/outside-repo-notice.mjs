@@ -27,7 +27,9 @@ export function noticeFor(input, env = process.env) {
   if (resolveRepoRoots(input, owners).length > 0) return null;
   const children = governedChildren(input?.cwd, owners);
   if (children.length === 0) return null;
-  const where = children.map((dir) => `\`cd ${shQuote(dir)}\``).join(' or ');
+  // 制御文字やバッククォートを含むパスは、引用しても行やコードの区切りを崩すので cd の例に載せない。
+  const quotable = children.filter((dir) => !/[\u0000-\u001f\u007f`]/.test(dir));
+  const where = quotable.length > 0 ? quotable.map((dir) => `\`cd ${shQuote(dir)}\``).join(' or ') : '`cd` into the repository';
   return `This call ran without the repository hooks, because the working directory ${plain(input.cwd)} is outside the repositories (${children.map((dir) => plain(basename(dir))).join(', ')}). Repository hooks check a call only when its working directory is inside the repository. Before further git, gh or GitHub tool calls, run ${where} as its own command in the main session; a subagent's working directory goes back after each call, so its calls are checked only by the repository's git pre-push hook and CI.`;
 }
 

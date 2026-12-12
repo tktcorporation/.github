@@ -20,7 +20,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, truncate
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { declaresHandler, firstTimeInSession, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, untrustedReason } from './lib.mjs';
+import { declaresHandler, firstTimeInSession, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, shown, untrustedReason } from './lib.mjs';
 
 /**
  * 入力と引数から、何をするかを決める。実行はしない。
@@ -31,18 +31,25 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   const errors = [];
   // Claude Code 自身が動かしているリポジトリは、設定を読めなくても触らない。
   const live = resolveRepoRoots(input, ownersFrom(env)).filter((root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env));
-  const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   const block = onFailure === 'block';
+  // 信頼しないコミットの設定は、止める hook を消したり条件を変えたりできる。止める hook は、設定を読む前に確かめる。
+  if (block) {
+    for (const root of live) {
+      const reason = untrustedReason(root);
+      if (reason) return { skip: `${shown(basename(root))}: ${reason}`, block };
+    }
+  }
+  const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
   if (errors.length > 0) return { skip: errors.join('; '), block };
   if (roots.length === 0) return { nothing: live.length === 0 ? 'no repository to run this hook in' : 'no repository declares this hook' };
   if (roots.length > 1) {
-    const names = roots.map((root) => basename(root)).join(', ');
+    const names = roots.map((root) => shown(basename(root))).join(', ');
     return { skip: `could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
   }
   const [root] = roots;
   const reason = untrustedReason(root);
-  if (reason) return { skip: `${basename(root)}: ${reason}`, block };
+  if (reason) return { skip: `${shown(basename(root))}: ${reason}`, block };
   const cwd = typeof input?.cwd === 'string' && isInside(input.cwd, root) ? input.cwd : root;
   return { run: { root, cwd } };
 }
