@@ -69,8 +69,10 @@ describe('isPlainWorktreeAdd', () => {
       // パーサーは `#` 以降をコメントにするが、bash では `x<CR>#/../..` が 1 語になる
       expect(plainWorktreeAdd(`git worktree add .claude/worktrees/x${separator}#/../../../../evil`)).toBe(false);
     }
-    expect(plainWorktreeAdd('git worktree add .claude/worktrees/x # 作業用')).toBe(false);
-    expect(plainWorktreeAdd('echo a\\ b\ngit worktree add .claude/worktrees/x')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add .claude/worktrees/x # 作業用')).toBe(true);
+    // 同じスクリプトの別のコマンドにある日本語やバックスラッシュでは止めない
+    expect(plainWorktreeAdd('git worktree add -b t .claude/worktrees/t && echo 完了')).toBe(true);
+    expect(plainWorktreeAdd('git worktree add -b t .claude/worktrees/t && printf %s\\n done')).toBe(true);
     expect(plainWorktreeAdd('cd /repo\ngit worktree add -b t .claude/worktrees/t')).toBe(true);
     expect(plainWorktreeAdd('git worktree add -b {x,--reason} .claude/worktrees/y ../e')).toBe(false);
     expect(plainWorktreeAdd('git worktree add ".claude/worktrees/a"')).toBe(false);

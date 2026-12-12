@@ -329,7 +329,7 @@ for (const entry of commands) {
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
   if (!isPlainWorktreeAdd(target.args.slice(1), entry.source, command))
     block(
-      'worktreeは.claude/worktrees/<name> に作成してください。1行・引用符やワイルドカードなし・オプションは正式な綴りで書いてください（例: git worktree add -b <branch> .claude/worktrees/<name> [<commit>]）。',
+      'worktreeは.claude/worktrees/<name> に作成してください。引用符・ワイルドカード・バックスラッシュ・ASCII 以外の文字を使わず、オプションは正式な綴りで書いてください（スクリプトのどこにも CR・VT・FF を入れない）（例: git worktree add -b <branch> .claude/worktrees/<name> [<commit>]）。',
     );
 }
 const REVERT_SUBCOMMANDS = new Set([

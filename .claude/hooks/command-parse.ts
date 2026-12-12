@@ -639,9 +639,9 @@ export function isPlainWorktreeAdd(
 ): boolean {
   // 印字できる ASCII とタブだけを許す（\ は行継続とエスケープ、改行や CR・VT・FF はパーサーと bash で語の区切りが食い違う）
   if (!/^[\x20-\x5b\x5d-\x7e\t]*$/u.test(commandSource)) return false;
-  // パーサーは CR・VT・FF の後ろの `#` 以降をコメントとして command の外に置くが、bash では同じ語の続きになる。
-  // 字面の検査がコメントに逃げないよう、スクリプト全体も改行を除いて同じ文字だけに限る
-  if (!/^[\x20-\x5b\x5d-\x7e\t\n]*$/u.test(script)) return false;
+  // パーサーは CR・VT・FF を空白として扱い、その後ろの `#` 以降をコメントとして command の外に置くが、
+  // bash ではどれも語の一部になる。字面の検査がコメントに逃げないよう、スクリプト全体でこの 3 文字を止める
+  if (/[\r\v\f]/u.test(script)) return false;
   const plain = (word: ShellWord | undefined) =>
     word !== undefined && word.kind === 'literal' && PLAIN_WORD.test(word.source);
   const positionals: ShellWord[] = [];
