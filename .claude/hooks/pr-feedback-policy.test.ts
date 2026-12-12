@@ -44,6 +44,13 @@ describe('外部レビューの往復', () => {
     expect(needsUserDecision(answered)).toBe(false);
     expect(reusesDeliberation(answered, { outcome: 'ask', digest: '0123456789abcdef' })).toBe(true);
     expect(reusesDeliberation(answered, { outcome: 'ask', digest: 'fedcba9876543210' })).toBe(false);
+    const fourth = observe(answered, 'd', 'comment-4', 4);
+    const again = acknowledgeFeedback(fourth, '別の記録で方針を決め直した結果のメモ', 4, {
+      outcome: 'proceed',
+      digest: 'fedcba9876543210',
+    });
+    expect(reusesDeliberation(again, { outcome: 'ask', digest: '0123456789abcdef' })).toBe(true);
+    expect(reusesDeliberation(again, { outcome: 'proceed', digest: 'fedcba9876543210' })).toBe(true);
     expect(needsUserDecision(observe(answered, 'd', 'comment-4', 4))).toBe(true);
   });
 

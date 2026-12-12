@@ -38,16 +38,25 @@ describe('parseDeliberation', () => {
 
   test('スキルの例をそのまま渡しても通らない（説明用ドメインは出典にならない）', () => {
     expect(errorsOf(example).join('\n')).toContain('説明用ドメイン');
-    for (const host of ['example.org', 'docs.example', 'site.test', 'a.invalid']) {
+    for (const host of ['example.org', 'example.com.', 'docs.example', 'site.test', 'a.invalid']) {
       const record = clone();
       record.precedents[0].url = `https://${host}/page`;
       expect(errorsOf(record).join('\n')).toContain('説明用ドメイン');
     }
   });
 
-  test('フラグメント・クエリ・末尾のスラッシュだけが違う URL は同じ出典とみなす', () => {
+  test('IP アドレスの出典は通さない', () => {
+    for (const host of ['127.0.0.1', '10.0.0.1', '[::1]']) {
+      const record = clone();
+      record.precedents[0].url = `https://${host}/page`;
+      expect(errorsOf(record).join('\n')).toContain('IP アドレス');
+    }
+  });
+
+  test('フラグメント・クエリ・末尾のスラッシュ・ホスト末尾のドットだけが違う URL は同じ出典とみなす', () => {
     const base = valid.precedents[0].url;
-    for (const variant of [`${base}#section`, `${base}?utm=x`, `${base}/`]) {
+    const dotted = base.replace('.dev/', '.dev./');
+    for (const variant of [`${base}#section`, `${base}?utm=x`, `${base}/`, dotted]) {
       const record = clone();
       record.precedents[1].url = variant;
       expect(errorsOf(record).join('\n')).toContain('別々の出典を 2 件以上');

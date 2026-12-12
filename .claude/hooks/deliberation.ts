@@ -87,16 +87,23 @@ const RESERVED_HOST = /(?:^|\.)(?:example\.(?:com|net|org)|example|test|invalid|
 function httpsUrl(value: string): URL | null {
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || !url.hostname.includes('.')) return null;
-    return RESERVED_HOST.test(url.hostname) ? null : url;
+    const host = hostOf(url);
+    if (url.protocol !== 'https:' || !host.includes('.') || IP_HOST.test(host)) return null;
+    return RESERVED_HOST.test(host) ? null : url;
   } catch {
     return null;
   }
 }
 
+/** IP アドレスで書いた出典は、公開された前例のページとみなさない。 */
+const IP_HOST = /^(?:\d+\.){3}\d+$|^\[/u;
+
+/** 末尾のドット（example.com.）は同じホストを指すので落として比べる。 */
+const hostOf = (url: URL): string => url.hostname.replace(/\.+$/u, '').toLowerCase();
+
 /** 同じページを別の出典に数えないよう、フラグメント・クエリ・末尾のスラッシュを落として比べる。 */
 function sourceKey(url: URL): string {
-  return `${url.hostname}${url.pathname.replace(/\/+$/u, '')}`.toLowerCase();
+  return `${hostOf(url)}${url.pathname.replace(/\/+$/u, '')}`.toLowerCase();
 }
 
 /** 推奨案が、ユーザーに聞かずに進めてよい条件。どれか 1 つでも外れたら聞く。 */
@@ -153,7 +160,7 @@ export function parseDeliberation(input: unknown): ParseResult {
       const parsed = httpsUrl(url);
       if (parsed === null) {
         errors.push(
-          `${where}.url は実際に読んだページの https の URL で書いてください（example.com などの説明用ドメインは使えません）`,
+          `${where}.url は実際に読んだページの https の URL で書いてください（example.com などの説明用ドメインと IP アドレスは使えません）`,
         );
       } else {
         sources.add(sourceKey(parsed));

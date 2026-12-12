@@ -276,12 +276,12 @@ export async function processCloudFeedback(
     return { ...summary, verdict: 'observed' };
   }
   if (mode === 'consult') {
+    if (deliberation === null) throw new Error('consult には見直しの記録（deliberation）が要ります');
     if (
-      deliberation === null ||
       observed.history.heads.length < EXTERNAL_REVIEW_LIMIT ||
       !needsUserDecision(observed.history)
     )
-      throw new Error('ユーザー判断が必要な回数と診断メモを確認してください');
+      throw new Error('方針の記録が必要な回数に達しているかを確認してください');
     if (reusesDeliberation(observed.history, deliberation))
       throw new Error('この見直しの記録は前回の相談で使っています');
     await Bun.write(

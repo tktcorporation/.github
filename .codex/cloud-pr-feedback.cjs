@@ -79,7 +79,7 @@ module.exports = async function cloudPrFeedback(tools, options) {
   )
     throw new Error('Invalid connector observation arguments');
   if (mode === 'consult' && (typeof consultationNote !== 'string' || !consultationNote.trim()))
-    throw new Error('Consultation requires the actual user decision note');
+    throw new Error('Consultation requires the diagnosis and chosen direction note');
   // rethink-before-asking の見直しの記録。中身の検査は TS 側（deliberation.ts）が行う。
   if (mode === 'consult' && (!quotable(deliberation) || !deliberation.startsWith('/')))
     throw new Error('Consultation requires the absolute path of the deliberation record');

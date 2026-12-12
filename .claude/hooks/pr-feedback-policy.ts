@@ -88,10 +88,15 @@ export const acknowledgeFeedback = (
   consultation: {
     kind: 'answered',
     through: history.heads.length,
-    note: `${deliberationTag(deliberation)} ${note}`,
+    // 相談の記録は最新の 1 件だけを持つので、前の相談で使った記録の指紋を引き継いで使い回しを見分ける。
+    note: [...previousTags(history), deliberationTag(deliberation), note].join(' '),
     roundsAtConsultation: roundCount,
   },
 });
+
+const TAG = /\[見直し (?:ask|proceed) [0-9a-f]+\]/gu;
+const previousTags = (history: ExternalReviewHistory): string[] =>
+  history.consultation.kind === 'answered' ? (history.consultation.note.match(TAG) ?? []) : [];
 
 export const reusesDeliberation = (
   history: ExternalReviewHistory,
