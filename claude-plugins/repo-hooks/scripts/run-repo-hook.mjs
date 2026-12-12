@@ -52,10 +52,18 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
     return { skip: say`could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
   }
   const [root] = roots;
-  // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd で対象を決めたときは cwd で、ファイルのパスで決めたときは
-  // 対象の最上位で動かす。
-  const cwd = target.fromCwd ? input.cwd : root;
+  // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd で対象を決めたときは cwd で、ファイルのパスで決めたときや
+  // cwd が消えているときは対象の最上位で動かす。
+  const cwd = target.fromCwd && isDirectory(input.cwd) ? input.cwd : root;
   return { run: { root, cwd } };
+}
+
+function isDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function log(record, env) {
@@ -82,7 +90,7 @@ function readStdin() {
 
 /**
  * 子へ渡す入力。Claude Code 自身がリポジトリの hooks を動かすときは cwd がリポジトリの中なので、ファイルのパスで
- * リポジトリを決めたときは、入力の cwd も実行する作業ディレクトリにそろえる（配布する hook は入力の cwd から作業ツリーを決める）。
+ * リポジトリを決めたときや cwd が消えているときは、入力の cwd も実行する作業ディレクトリにそろえる（配布する hook は入力の cwd から作業ツリーを決める）。
  */
 function inputForChild(input, raw, cwd) {
   if (input?.cwd === cwd) return raw;

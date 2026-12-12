@@ -35,14 +35,15 @@ function existingDirectory(path) {
   }
 }
 
+// git が親をたどってもリポジトリを見つけられなかったときの文（LC_ALL=C）。
+const OUTSIDE_REPOSITORY = /^fatal: not a git repository \(or any (?:of the )?parent/m;
+
 /**
  * パスがどのリポジトリの作業ツリーにあるかを git に尋ねる。たどり方（祖先・symlink・サブモジュール・.git の中）は
  * git 自身に任せ、こちらでは解釈しない。
  * 返り値は { root }（作業ツリーの中）、{ outside }（リポジトリの外か、.git の中・bare など作業ツリーでない場所）、
  * { unreadable }（git がリポジトリを読めなかった。git が無い、safe.directory で拒まれる、設定が壊れているなど）。
  */
-const OUTSIDE_REPOSITORY = /^fatal: not a git repository \(or any (?:of the )?parent/m;
-
 export function locate(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return { outside: true };
   const dir = existingDirectory(resolve(path));

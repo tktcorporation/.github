@@ -100,9 +100,14 @@ describe('resolveRepoRoots', () => {
     assert.equal(resolveRepoRoot({ cwd: repo }), repo);
     const foreign = addRepo(home, 'foreign', 'https://github.com/someone-else/foreign');
     assert.equal(resolveRepoRoot({ cwd: foreign }), null);
-    const bare = join(home, 'bare');
-    execFileSync('git', ['init', '-q', bare]);
-    assert.equal(resolveRepoRoot({ cwd: bare }), null);
+    const noOrigin = join(home, 'no-origin');
+    execFileSync('git', ['init', '-q', noOrigin]);
+    assert.equal(resolveRepoRoot({ cwd: noOrigin }), null);
+    // 許可した owner でも設定が無ければ対象にせず、ファイルのパスのリポジトリへ移る
+    const unset = addRepo(home, 'unset');
+    rmSync(join(unset, '.claude'), { recursive: true, force: true });
+    assert.equal(resolveRepoRoot({ cwd: unset }), null);
+    assert.equal(resolveRepoRoot({ cwd: unset, tool_input: { file_path: join(repo, 'a.txt') } }), repo);
   });
   test('ファイルのパスが 2 つのリポジトリにまたがれば決めない', () => {
     const { home, repo } = workspace();
@@ -439,7 +444,12 @@ describe('decide', () => {
     commit(lib, 'init');
     execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
     const mod = join(repo, 'mod');
+    gitIn(mod, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/lib');
+    mkdirSync(join(mod, '.claude'));
+    writeFileSync(join(mod, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } }));
     assert.ok(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
+    const relayedMod = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' } });
+    assert.deepEqual(relayedMod, { run: { root: mod, cwd: mod } });
     const other = addRepo(home, 'other');
     writeFileSync(join(other, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate')] } }));
     assert.ok(decide({ input: stopInput(other), matcher: '', onFailure: '', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
@@ -455,6 +465,10 @@ describe('decide', () => {
     gitIn(clone, 'remote', 'add', 'origin', 'https://github.com/someone/x');
     const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: clone, tool_input: { file_path: join(repo, 'a.txt') } };
     assert.deepEqual(decide({ input, matcher: 'Write', onFailure: '', command: 'w', env }), { run: { root: repo, cwd: repo } });
+  });
+  test('cwd が消えていれば、対象の最上位で動かす', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('gate')] } });
+    assert.deepEqual(decide({ input: stopInput(join(repo, 'gone')), matcher: '', onFailure: '', command: 'gate', env }), { run: { root: repo, cwd: repo } });
   });
   test('symlink 越しの cwd でも、git が示すリポジトリで動かす', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
