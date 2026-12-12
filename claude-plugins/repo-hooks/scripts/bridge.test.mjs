@@ -8,16 +8,19 @@ import { fileURLToPath } from 'node:url';
 
 import {
   AS_BASH,
-  bridge,
-  classifyStdout,
+  BLOCK_SLOTS,
+  PLAIN_SLOTS,
   isAllowedRepo,
   matches,
-  mergeResults,
   nativeHooksActive,
   ownerOfRemote,
+  planEvent,
   readHooks,
   resolveRepoRoot,
+  restOutput,
   selectEntries,
+  stripAsBashOutput,
+  untrustedReason,
 } from './bridge.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'bridge.mjs');
@@ -263,246 +266,6 @@ describe('selectEntries', () => {
   });
 });
 
-describe('mergeResults', () => {
-  const ok = (stdout, entry = {}) => ({ entry: { command: 'x', ...entry }, code: 0, stdout, stderr: '', timedOut: false });
-  test('deny は allow に勝ち、理由は deny のものだけを残す', () => {
-    const merged = mergeResults('PreToolUse', [
-      ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'fine' } })),
-      ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } })),
-    ]);
-    assert.equal(merged.exitCode, 0);
-    assert.deepEqual(JSON.parse(merged.stdout).hookSpecificOutput, {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: 'no',
-    });
-  });
-  test('文脈は連結し、UserPromptSubmit の素の stdout も文脈にする', () => {
-    const merged = mergeResults('UserPromptSubmit', [
-      ok('plain note\n'),
-      ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'json note' } })),
-    ]);
-    assert.equal(JSON.parse(merged.stdout).hookSpecificOutput.additionalContext, 'plain note\n\njson note');
-  });
-  const exit2 = (stderr, stdout = '') => ({ entry: { command: 'x' }, code: 2, stdout, stderr, timedOut: false });
-  test('PreToolUse の exit 2 は deny にし、stderr を理由にする', () => {
-    const merged = mergeResults('PreToolUse', [
-      ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'fine' } })),
-      exit2('BLOCKED: nope\n'),
-    ]);
-    assert.equal(merged.exitCode, 0);
-    assert.deepEqual(JSON.parse(merged.stdout).hookSpecificOutput, {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason: 'BLOCKED: nope',
-    });
-  });
-  test('PermissionRequest の exit 2 は判断ではないので知らせるだけ、onFailure:block の失敗は deny にする', () => {
-    const soft = mergeResults('PermissionRequest', [exit2('nope')]);
-    assert.deepEqual(JSON.parse(soft.stdout), { systemMessage: 'nope' });
-    const fail = { entry: { command: 'gate', onFailure: 'block' }, code: 1, stdout: '', stderr: '', timedOut: false };
-    const hard = JSON.parse(mergeResults('PermissionRequest', [fail]).stdout);
-    assert.equal(hard.hookSpecificOutput.decision.behavior, 'deny');
-  });
-  test('Stop の exit 2 と JSON の block は decision:block にまとめる', () => {
-    const merged = mergeResults('Stop', [exit2('stop', JSON.stringify({ continue: false, stopReason: 'halt' })), ok(JSON.stringify({ decision: 'block', reason: 'more' }))]);
-    assert.equal(merged.exitCode, 0);
-    assert.deepEqual(JSON.parse(merged.stdout), { continue: false, decision: 'block', reason: 'stop\n\nmore', stopReason: 'halt' });
-  });
-  test('Notification など JSON で止められないイベントの exit 2 は exit 2 で返す', () => {
-    assert.deepEqual(mergeResults('PreCompact', [exit2('no compact')]), { exitCode: 2, stdout: '', stderr: 'no compact' });
-  });
-  test('onFailure:block の失敗は止め、それ以外の失敗は知らせるだけ', () => {
-    const fail = (entry) => ({ entry: { command: 'gate', ...entry }, code: 1, stdout: '', stderr: 'boom', timedOut: false });
-    assert.equal(mergeResults('UserPromptSubmit', [fail({ onFailure: 'block' })]).exitCode, 0);
-    assert.equal(JSON.parse(mergeResults('UserPromptSubmit', [fail({ onFailure: 'block' })]).stdout).decision, 'block');
-    assert.equal(mergeResults('SessionStart', [fail({ onFailure: 'block' })]).exitCode, 2);
-    const soft = mergeResults('PreToolUse', [fail({})]);
-    assert.equal(soft.exitCode, 0);
-    assert.match(JSON.parse(soft.stdout).systemMessage, /exited with 1: gate/);
-  });
-  test('0・2 以外の exit でも正しい JSON は使う（onFailure:block のときは止める）', () => {
-    const allowJson = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
-    const exit1 = (entry) => ({ entry: { command: 'x', ...entry }, code: 1, stdout: allowJson, stderr: '', timedOut: false });
-    assert.equal(JSON.parse(mergeResults('PreToolUse', [exit1({})]).stdout).hookSpecificOutput.permissionDecision, 'allow');
-    assert.equal(JSON.parse(mergeResults('PreToolUse', [exit1({ onFailure: 'block' })]).stdout).hookSpecificOutput.permissionDecision, 'deny');
-  });
-  test('Stop でスクリプトが無いときの exit 2 は止めずに知らせる', () => {
-    const merged = mergeResults('Stop', [exit2('sh: 0: cannot open .claude/hooks/x.sh: No such file')]);
-    assert.deepEqual(Object.keys(JSON.parse(merged.stdout)), ['systemMessage']);
-    assert.equal(JSON.parse(mergeResults('Stop', [exit2('keep going')]).stdout).decision, 'block');
-  });
-  test('PermissionDenied・Notification の exit 2 は捨てる', () => {
-    assert.deepEqual(mergeResults('PermissionDenied', [exit2('x')]), { exitCode: 0, stdout: '', stderr: '' });
-  });
-  test('シグナルで止まった hook はシグナル名を知らせる', () => {
-    const killed = { entry: { command: 'x' }, code: null, signal: 'SIGKILL', stdout: '', stderr: '', timedOut: false };
-    assert.match(JSON.parse(mergeResults('Stop', [killed]).stdout).systemMessage, /was killed by SIGKILL/);
-  });
-  test('Stop では onFailure:block を無視して知らせるだけにする', () => {
-    const fail = { entry: { command: 'gate', onFailure: 'block' }, code: 1, stdout: '', stderr: '', timedOut: false };
-    const merged = mergeResults('Stop', [fail]);
-    assert.equal(merged.exitCode, 0);
-    assert.deepEqual(Object.keys(JSON.parse(merged.stdout)), ['systemMessage']);
-  });
-  test('壊れた JSON は失敗として扱い、onFailure:block なら止める', () => {
-    const bad = { entry: { command: 'gate', onFailure: 'block' }, code: 0, stdout: '{nope}', stderr: '', timedOut: false };
-    assert.equal(JSON.parse(mergeResults('PreToolUse', [bad]).stdout).hookSpecificOutput.permissionDecision, 'deny');
-  });
-  test('defer は ask より強く、PreToolUse の古い decision も権限として比べる', () => {
-    const merged = mergeResults('PreToolUse', [
-      ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } })),
-      ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'defer' } })),
-    ]);
-    assert.equal(JSON.parse(merged.stdout).hookSpecificOutput.permissionDecision, 'defer');
-    const legacy = mergeResults('PreToolUse', [
-      ok(JSON.stringify({ decision: 'block', reason: 'old' })),
-      ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } })),
-    ]);
-    assert.deepEqual(JSON.parse(legacy.stdout), {
-      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'old' },
-    });
-  });
-  test('updatedInput が食い違えば設定の順で最後のものを使い、許可を確認にする', () => {
-    const upd = (command) =>
-      ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command } } }));
-    assert.deepEqual(JSON.parse(mergeResults('PreToolUse', [upd('a')]).stdout).hookSpecificOutput.updatedInput, { command: 'a' });
-    assert.deepEqual(JSON.parse(mergeResults('PreToolUse', [upd('a'), upd('a')]).stdout).hookSpecificOutput.updatedInput, { command: 'a' });
-    const both = JSON.parse(mergeResults('PreToolUse', [upd('a'), upd('b')]).stdout);
-    assert.deepEqual(both.hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'ask', updatedInput: { command: 'b' } });
-    assert.match(both.systemMessage, /2 hooks returned different updatedInput; repo-hooks used the last one/);
-    const noDecision = (command) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command } } }));
-    assert.equal(JSON.parse(mergeResults('PreToolUse', [noDecision('a'), noDecision('b')]).stdout).hookSpecificOutput.permissionDecision, 'ask');
-    const deny = ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' } }));
-    assert.equal(JSON.parse(mergeResults('PreToolUse', [upd('a'), upd('b'), deny]).stdout).hookSpecificOutput.permissionDecision, 'deny');
-  });
-  test('PermissionRequest の許可が食い違えば判断を返さず、拒否は理由と interrupt をまとめる', () => {
-    const decide = (decision) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } }));
-    const allows = JSON.parse(mergeResults('PermissionRequest', [decide({ behavior: 'allow', updatedInput: { command: 'a' } }), decide({ behavior: 'allow' })]).stdout);
-    assert.equal(allows.hookSpecificOutput, undefined);
-    const denies = JSON.parse(
-      mergeResults('PermissionRequest', [decide({ behavior: 'deny', message: 'one' }), decide({ behavior: 'deny', message: 'two', interrupt: true })]).stdout,
-    );
-    assert.deepEqual(denies.hookSpecificOutput.decision, { behavior: 'deny', message: 'one\n\ntwo', interrupt: true });
-  });
-  test('型の違う項目を持つ出力は丸ごと失敗にし、ほかの hook の deny は残す', () => {
-    const merged = JSON.parse(
-      mergeResults('PreToolUse', [
-        ok(JSON.stringify({ terminalSequence: 1, hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: 'oops' } })),
-        exit2('no'),
-      ]).stdout,
-    );
-    assert.deepEqual(merged.hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' });
-    assert.match(merged.systemMessage, /does not match the schema/);
-    const gate = { entry: { command: 'gate', onFailure: 'block' }, code: 0, stdout: JSON.stringify({ continue: 'no' }), stderr: '', timedOut: false };
-    assert.equal(JSON.parse(mergeResults('PreToolUse', [gate]).stdout).hookSpecificOutput.permissionDecision, 'deny');
-  });
-  test('出力を握ったままの孫プロセスを残した hook は、allow を出していても止める', () => {
-    const allow = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
-    const quiet = { entry: { command: 'x' }, code: 0, stdout: allow, stderr: '', timedOut: false, quiet: true };
-    const merged = JSON.parse(mergeResults('PreToolUse', [quiet]).stdout);
-    assert.equal(merged.hookSpecificOutput.permissionDecision, 'deny');
-    assert.match(merged.hookSpecificOutput.permissionDecisionReason, /stdio went quiet/);
-    // 何も出力していなければ止めない。Stop など止める判断にならないイベントでは読めた分を使い、知らせるだけにする。
-    assert.equal(mergeResults('PreToolUse', [{ ...quiet, stdout: '' }]).stdout.includes('deny'), false);
-    const stop = JSON.parse(mergeResults('Stop', [{ ...quiet, stdout: '' }]).stdout);
-    assert.equal(stop.decision, undefined);
-    assert.match(stop.systemMessage, /holding its output/);
-    const context = JSON.parse(mergeResults('SessionStart', [{ ...quiet, stdout: 'hi' }]).stdout);
-    assert.equal(context.hookSpecificOutput.additionalContext, 'hi');
-  });
-  test('hookEventName の無い hookSpecificOutput は失敗にし、null の項目はその項目だけ捨てる', () => {
-    const gate = { entry: { command: 'gate', onFailure: 'block' }, code: 0, stdout: JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow' } }), stderr: '', timedOut: false };
-    assert.equal(JSON.parse(mergeResults('PreToolUse', [gate]).stdout).hookSpecificOutput.permissionDecision, 'deny');
-    const withNull = ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: null, additionalContext: 'kept' } }));
-    assert.deepEqual(JSON.parse(mergeResults('PostToolUse', [withNull]).stdout).hookSpecificOutput, { hookEventName: 'PostToolUse', additionalContext: 'kept' });
-  });
-  test('別のイベントの hookSpecificOutput は使わない', () => {
-    const merged = JSON.parse(mergeResults('PreToolUse', [ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', permissionDecision: 'allow' } }))]).stdout);
-    assert.equal(merged.hookSpecificOutput, undefined);
-    assert.match(merged.systemMessage, /hookEventName PostToolUse on PreToolUse/);
-  });
-  test('Bash の matcher だけで Monitor に当たった hook の allow と updatedInput は効かせない', () => {
-    const asBash = { entry: { command: 'x', [AS_BASH]: true }, code: 0, stderr: '', timedOut: false };
-    const allow = mergeResults('PreToolUse', [
-      { ...asBash, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: 'x' } } }) },
-    ]);
-    assert.equal(allow.stdout, '');
-    const deny = mergeResults('PreToolUse', [{ ...asBash, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' } }) }]);
-    assert.equal(JSON.parse(deny.stdout).hookSpecificOutput.permissionDecision, 'deny');
-  });
-  test('{ で始まり } で終わる壊れた JSON は文脈にしない', () => {
-    assert.deepEqual(classifyStdout('{not json}'), { kind: 'invalid' });
-    const merged = mergeResults('UserPromptSubmit', [ok('{not json}')]);
-    assert.equal(JSON.parse(merged.stdout).hookSpecificOutput, undefined);
-  });
-  test('同じ値・真偽値・配列は合わせて返す', () => {
-    const json = (hso) => ok(JSON.stringify({ suppressOutput: true, hookSpecificOutput: { hookEventName: 'CwdChanged', ...hso } }));
-    const merged = JSON.parse(mergeResults('CwdChanged', [json({ watchPaths: ['/a'] }), json({ watchPaths: ['/b'] })]).stdout);
-    assert.deepEqual(merged.hookSpecificOutput.watchPaths, ['/a', '/b']);
-    assert.equal(merged.suppressOutput, true);
-  });
-  test('MCP の出力の差し替えは文字列・content block の配列も受け付ける', () => {
-    const json = (hso) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', ...hso } }));
-    const text = JSON.parse(mergeResults('PostToolUse', [json({ updatedToolOutput: '[redacted]' })]).stdout);
-    assert.equal(text.hookSpecificOutput.updatedToolOutput, '[redacted]');
-    assert.equal(text.systemMessage, undefined);
-    const blocks = [{ type: 'text', text: '[redacted]' }];
-    const array = JSON.parse(mergeResults('PostToolUse', [json({ updatedToolOutput: blocks })]).stdout);
-    assert.deepEqual(array.hookSpecificOutput.updatedToolOutput, blocks);
-    const mcp = JSON.parse(mergeResults('PostToolUse', [json({ updatedMCPToolOutput: blocks })]).stdout);
-    assert.deepEqual(mcp.hookSpecificOutput.updatedMCPToolOutput, blocks);
-    const wrong = JSON.parse(mergeResults('PostToolUse', [json({ updatedToolOutput: 3 })]).stdout);
-    assert.equal(wrong.hookSpecificOutput, undefined);
-    assert.match(wrong.systemMessage, /wrong type/);
-  });
-  test('食い違う出力の差し替えは配列でも合わせず、設定の順で最後のものを使う', () => {
-    const json = (hso) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', ...hso } }));
-    const merged = JSON.parse(
-      mergeResults('PostToolUse', [json({ updatedToolOutput: [{ type: 'text', text: 'a' }] }), json({ updatedToolOutput: [{ type: 'text', text: 'b' }] })]).stdout,
-    );
-    assert.deepEqual(merged.hookSpecificOutput.updatedToolOutput, [{ type: 'text', text: 'b' }]);
-    assert.match(merged.systemMessage, /different updatedToolOutput/);
-  });
-  test('キーの順だけが違う値は同じ値として扱う', () => {
-    const json = (updatedToolOutput) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput } }));
-    const merged = JSON.parse(mergeResults('PostToolUse', [json({ a: 1, b: 2 }), json({ b: 2, a: 1 })]).stdout);
-    assert.deepEqual(merged.hookSpecificOutput.updatedToolOutput, { a: 1, b: 2 });
-    assert.equal(merged.systemMessage, undefined);
-  });
-  test('classifierContext は連結して 2,000 文字で切り、terminalSequence はすべて出す', () => {
-    const json = (hso, top = {}) => ok(JSON.stringify({ ...top, hookSpecificOutput: { hookEventName: 'PostToolUse', ...hso } }));
-    const merged = JSON.parse(mergeResults('PostToolUse', [json({ classifierContext: 'a' }), json({ classifierContext: 'b'.repeat(3000) })]).stdout);
-    assert.equal(merged.hookSpecificOutput.classifierContext.length, 2000);
-    assert.ok(merged.hookSpecificOutput.classifierContext.startsWith('a\n\nbbb'));
-    const bells = JSON.parse(mergeResults('Stop', [ok(JSON.stringify({ terminalSequence: '\u0007' })), ok(JSON.stringify({ terminalSequence: '\u001b]0;t\u0007' }))]).stdout);
-    assert.equal(bells.terminalSequence, '\u0007\u001b]0;t\u0007');
-  });
-  test('各行が JSON の複数行は、出力の項目が無ければ素の文字列、あれば parse 失敗', () => {
-    assert.equal(classifyStdout('{"log":1}\n{"log":2}').kind, 'plain');
-    assert.equal(classifyStdout('{"log":1}\n{"decision":"block"}').kind, 'invalid');
-    const gate = { entry: { command: 'gate', onFailure: 'block' }, code: 0, stdout: '{"log":1}\n{"log":2}', stderr: '', timedOut: false };
-    assert.equal(mergeResults('PreToolUse', [gate]).stdout, '');
-  });
-  test('exit 2 で JSON が止める判断を持つときは、その理由だけを使う', () => {
-    const r = { entry: { command: 'x' }, code: 2, stdout: JSON.stringify({ decision: 'block', reason: 'json reason' }), stderr: 'stderr reason', timedOut: false };
-    assert.deepEqual(JSON.parse(mergeResults('Stop', [r]).stdout), { decision: 'block', reason: 'json reason' });
-    const pre = { ...r, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'json reason' } }) };
-    assert.equal(JSON.parse(mergeResults('PreToolUse', [pre]).stdout).hookSpecificOutput.permissionDecisionReason, 'json reason');
-  });
-  test('PreCompact は ほかの子が JSON を返しても素の指示を返す', () => {
-    const merged = mergeResults('PreCompact', [ok('keep the plan'), ok(JSON.stringify({ suppressOutput: true }))]);
-    assert.equal(merged.stdout, 'keep the plan');
-  });
-  test('PreCompact の素の stdout はそのまま返す', () => {
-    assert.deepEqual(mergeResults('PreCompact', [ok('keep the plan')]), { exitCode: 0, stdout: 'keep the plan', stderr: '' });
-  });
-  test('Stop の decision:block は理由を連結して返す', () => {
-    const merged = mergeResults('Stop', [ok(JSON.stringify({ decision: 'block', reason: 'a' })), ok(JSON.stringify({ decision: 'block', reason: 'b' }))]);
-    assert.deepEqual(JSON.parse(merged.stdout), { decision: 'block', reason: 'a\n\nb' });
-  });
-});
-
 describe('nativeHooksActive', () => {
   test('セッションを始めたディレクトリがそのリポジトリなら二重に動かさない', () => {
     const { home, repo } = workspace();
@@ -519,125 +282,222 @@ describe('nativeHooksActive', () => {
   });
 });
 
-describe('bridge（子プロセスを実際に走らせる）', () => {
-  test('リポジトリの hook を、リポジトリを CLAUDE_PROJECT_DIR・cwd にして実行する', async () => {
+
+const gitIn = (repo, ...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' }).trim();
+const commit = (repo, message) => {
+  gitIn(repo, 'commit', '-q', '--allow-empty', '-m', message);
+  return gitIn(repo, 'rev-parse', 'HEAD');
+};
+
+/** 枠を CLI として動かす。 */
+function slot(args, input, env = {}) {
+  return spawnSync('node', [script, ...args], { input: JSON.stringify(input), env: { ...process.env, ...env }, encoding: 'utf8' });
+}
+
+describe('planEvent', () => {
+  test('同期の hook を普通の枠と onFailure:block の枠に分け、async は残りの枠へ回す', () => {
     const { home, repo } = workspace({
       hooks: {
         PreToolUse: [
-          {
-            matcher: 'Bash',
-            hooks: [
-              {
-                type: 'command',
-                command: `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const i=JSON.parse(s);process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:[process.env.CLAUDE_PROJECT_DIR,process.cwd(),i.cwd].join("|")}}))})'`,
-              },
-            ],
-          },
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'a' }, { type: 'command', command: 'gate', onFailure: 'block' }] },
+          { matcher: 'Bash', hooks: [{ type: 'command', command: 'later', async: true }, { type: 'command', command: 'b', onFailure: 'continue' }] },
         ],
       },
     });
-    const result = await bridge({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
-    assert.equal(result.exitCode, 0);
-    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, [repo, repo, repo].join('|'));
+    const plan = planEvent({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home }, { CLAUDE_PROJECT_DIR: home });
+    assert.equal(plan.root, repo);
+    assert.equal(plan.cwd, repo);
+    assert.deepEqual(plan.plain.map((e) => e.command), ['a', 'b']);
+    assert.deepEqual(plan.block.map((e) => e.command), ['gate']);
+    assert.deepEqual(plan.background.map((e) => e.command), ['later']);
+    assert.equal(JSON.parse(plan.stdin).cwd, repo);
   });
-  test('Bash の matcher の hook には Monitor のコマンドを Bash の呼び出しとして渡す', async () => {
-    const echoInput = `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const i=JSON.parse(s);process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",additionalContext:i.tool_name+":"+i.tool_input.command}}))})'`;
-    const { home } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command(echoInput) }] } });
-    const result = await bridge(
-      { hook_event_name: 'PreToolUse', tool_name: 'Monitor', cwd: home, tool_input: { command: 'tail -f log', description: 'x' } },
-      { CLAUDE_PROJECT_DIR: home },
-    );
-    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, 'Bash:tail -f log');
+  test('枠より多い hook は溢れた分として返す', () => {
+    const many = Array.from({ length: PLAIN_SLOTS + 1 }, (_, i) => ({ type: 'command', command: `p${i}` }));
+    const gates = Array.from({ length: BLOCK_SLOTS + 1 }, (_, i) => ({ type: 'command', command: `g${i}`, onFailure: 'block' }));
+    const { home } = workspace({ hooks: { Stop: [{ hooks: [...many, ...gates] }] } });
+    const plan = planEvent({ hook_event_name: 'Stop', cwd: home }, {});
+    assert.equal(plan.plain.length, PLAIN_SLOTS);
+    assert.equal(plan.block.length, BLOCK_SLOTS);
+    assert.deepEqual(plan.overflow.map((e) => e.command), [`p${PLAIN_SLOTS}`, `g${BLOCK_SLOTS}`]);
   });
-  test('設定ファイルが読めなければ知らせる', async () => {
+  test('リポジトリで始めたセッション・許可していないリポジトリ・対象の無い場所では何も動かさない', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
+    assert.equal(planEvent({ hook_event_name: 'Stop', cwd: repo }, { CLAUDE_PROJECT_DIR: repo }).skip, 'native');
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'repo-hooks-none-')));
+    temps.push(outside);
+    assert.equal(planEvent({ hook_event_name: 'Stop', cwd: outside }, {}).skip, 'no-repo');
+    const other = workspace({ remote: 'https://github.com/someone-else/sample', hooks: { Stop: [command('x')] } });
+    assert.equal(planEvent({ hook_event_name: 'Stop', cwd: other.repo }, {}).skip, 'no-repo');
+    assert.equal(planEvent({ hook_event_name: 'Stop', cwd: home }, {}).plain.length, 1);
+  });
+  test('読めない設定と飛ばした hook は知らせに入れる', () => {
     const { home, repo } = workspace();
     writeFileSync(join(repo, '.claude', 'settings.json'), '{ broken');
-    const result = await bridge({ hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home });
-    assert.match(JSON.parse(result.stdout).systemMessage, /could not read/);
+    assert.match(planEvent({ hook_event_name: 'Stop', cwd: home }, {}).notices[0], /could not read/);
   });
-  test('許可した owner でないリポジトリの hook は実行しない', async () => {
+});
+
+describe('untrustedReason', () => {
+  test('origin にあるコミットと、手元で作った未 push のコミットは信用する', () => {
+    const { repo } = workspace();
+    assert.equal(untrustedReason(repo), null);
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    assert.equal(untrustedReason(repo), null);
+    commit(repo, 'local work');
+    assert.equal(untrustedReason(repo), null);
+  });
+  test('PR の ref を追うブランチ・origin 以外を追うブランチは信用しない', () => {
+    const { repo } = workspace();
+    commit(repo, 'base');
+    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
+    gitIn(repo, 'config', `branch.${branch}.merge`, 'refs/pull/7/head');
+    assert.match(untrustedReason(repo), /refs\/pull\/7\/head/);
+    gitIn(repo, 'config', `branch.${branch}.merge`, `refs/heads/${branch}`);
+    gitIn(repo, 'config', `branch.${branch}.remote`, 'fork');
+    assert.match(untrustedReason(repo), /tracks fork/);
+  });
+  test('origin 以外の ref や FETCH_HEAD から取り込んだコミットが HEAD にあれば信用しない', () => {
+    const { repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    const forked = commit(repo, 'from a fork');
+    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', forked);
+    assert.match(untrustedReason(repo), /refs\/remotes\/fork\/feature/);
+    gitIn(repo, 'update-ref', '-d', 'refs/remotes/fork/feature');
+    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\t'refs/pull/9/head' of https://github.com/tktcorporation/sample\n`);
+    assert.match(untrustedReason(repo), /FETCH_HEAD/);
+    // origin に取り込まれた後は信用する
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
+    assert.equal(untrustedReason(repo), null);
+  });
+  test('信用しないリポジトリの hook は動かさず、理由を知らせる', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
+    commit(repo, 'base');
+    gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
+    const plan = planEvent({ hook_event_name: 'Stop', cwd: home }, {});
+    assert.equal(plan.skip, 'untrusted');
+    assert.deepEqual(plan.plain, []);
+    assert.match(restOutput(plan, {}, {}), /did not run the hooks/);
+  });
+});
+
+describe('restOutput', () => {
+  const plan = (event, overflow = [], notices = []) => ({ event, root: '/r', cwd: '/r', stdin: '{}', bashStdin: '{}', background: [], notices, overflow });
+  test('溢れた hook があれば PreToolUse・PermissionRequest では止め、ほかは知らせる', () => {
+    const extra = [{ type: 'command', command: 'gate' }];
+    const pre = JSON.parse(restOutput(plan('PreToolUse', extra), {}, {}));
+    assert.equal(pre.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(pre.hookSpecificOutput.permissionDecisionReason, /gate/);
+    assert.equal(JSON.parse(restOutput(plan('PermissionRequest', extra), {}, {})).hookSpecificOutput.decision.behavior, 'deny');
+    assert.match(JSON.parse(restOutput(plan('Stop', extra), {}, {})).systemMessage, /no slot/);
+  });
+  test('同じ知らせは同じセッションで 1 回だけ出す', () => {
+    const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
+    temps.push(data);
+    const env = { CLAUDE_PLUGIN_DATA: data };
+    assert.match(restOutput(plan('Stop', [], ['once']), { session_id: 's1' }, env), /once/);
+    assert.equal(restOutput(plan('Stop', [], ['once']), { session_id: 's1' }, env), '');
+    assert.match(restOutput(plan('Stop', [], ['once']), { session_id: 's2' }, env), /once/);
+  });
+  test('知らせが無ければ何も出さない', () => {
+    assert.equal(restOutput(plan('Stop'), {}, {}), '');
+  });
+});
+
+describe('stripAsBashOutput', () => {
+  test('許可と入力の差し替えを除き、拒否はそのまま残す', () => {
+    const allow = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'ok', updatedInput: { command: 'x' }, additionalContext: 'c' } };
+    assert.deepEqual(JSON.parse(stripAsBashOutput(JSON.stringify(allow))), { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'c' } });
+    const deny = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } };
+    assert.deepEqual(JSON.parse(stripAsBashOutput(JSON.stringify(deny))), deny);
+    const permit = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow', updatedInput: {} } } };
+    assert.deepEqual(JSON.parse(stripAsBashOutput(JSON.stringify(permit))), { hookSpecificOutput: { hookEventName: 'PermissionRequest' } });
+    assert.equal(stripAsBashOutput('plain text'), 'plain text');
+  });
+});
+
+describe('枠（CLI として子プロセスを実際に走らせる）', () => {
+  const echoContext = (expr) =>
+    `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const i=JSON.parse(s);process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:i.hook_event_name,additionalContext:${expr}}}))})'`;
+
+  test('枠の hook の stdout・stderr・終了コードをそのまま返し、リポジトリを CLAUDE_PROJECT_DIR・cwd にする', () => {
     const { home, repo } = workspace({
-      remote: 'https://github.com/someone-else/sample',
-      hooks: { PreToolUse: [{ matcher: 'Bash', ...command('exit 2') }] },
+      hooks: { PreToolUse: [{ matcher: 'Bash', ...command(echoContext('[process.env.CLAUDE_PROJECT_DIR,process.cwd(),i.cwd].join("|")')) }] },
     });
-    const result = await bridge({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { file_path: join(repo, 'a.ts') } }, {});
-    assert.deepEqual(result, { exitCode: 0, stdout: '', stderr: '' });
-    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(repo, 'a.ts') } }), null);
+    const run = slot(['plain', '0'], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
+    assert.equal(run.status, 0);
+    assert.equal(JSON.parse(run.stdout).hookSpecificOutput.additionalContext, [repo, repo, repo].join('|'));
   });
-  test('hook はカレントディレクトリで動かす', async () => {
-    const { repo } = workspace({ hooks: { Stop: [command('node -e \'process.stdout.write(JSON.stringify({systemMessage:process.cwd()}))\'')] } });
-    const sub = join(repo, 'sub');
-    mkdirSync(sub);
-    const result = await bridge({ hook_event_name: 'Stop', cwd: sub }, {});
-    assert.equal(JSON.parse(result.stdout).systemMessage, sub);
-  });
-  test('リポジトリで始めたセッションでは実行しない（Claude Code 自身が動かす）', async () => {
-    const { repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('exit 2') }] } });
-    const result = await bridge({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: repo }, { CLAUDE_PROJECT_DIR: repo });
-    assert.equal(result.exitCode, 0);
-  });
-  test('CLI として exit 2 と stderr をそのまま返す', () => {
+  test('exit 2 と stderr もそのまま返す', () => {
     const { home } = workspace({ hooks: { SessionStart: [command('echo "BLOCKED: guarded" >&2; exit 2')] } });
-    const run = spawnSync('node', [script], {
-      input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd: home }),
-      env: { ...process.env, CLAUDE_PROJECT_DIR: home },
-      encoding: 'utf8',
-    });
+    const run = slot(['plain', '0'], { hook_event_name: 'SessionStart', source: 'startup', cwd: home }, { CLAUDE_PROJECT_DIR: home });
     assert.equal(run.status, 2);
-    assert.equal(run.stderr, 'BLOCKED: guarded');
+    assert.equal(run.stderr, 'BLOCKED: guarded\n');
   });
-  test('timeout で孫プロセスごと止め、onFailure:block なら止める', async () => {
-    const { home } = workspace({
-      hooks: { PreToolUse: [{ matcher: 'Bash', ...command('node -e "setTimeout(()=>{},20000)"; true', { timeout: 1, onFailure: 'block' }) }] },
-    });
+  test('各枠は自分の番の hook だけを動かし、割り当ての無い枠は何もしない', () => {
+    const { home } = workspace({ hooks: { Stop: [{ hooks: [command('echo first').hooks[0], command('echo second').hooks[0], command('echo gate; exit 3', { onFailure: 'block' }).hooks[0]] }] } });
+    const input = { hook_event_name: 'Stop', cwd: home };
+    assert.equal(slot(['plain', '0'], input).stdout, 'first\n');
+    assert.equal(slot(['plain', '1'], input).stdout, 'second\n');
+    const gate = slot(['block', '0'], input);
+    assert.equal(gate.stdout, 'gate\n');
+    assert.equal(gate.status, 3);
+    const empty = slot(['plain', '2'], input);
+    assert.equal(empty.status, 0);
+    assert.equal(empty.stdout, '');
+    assert.equal(slot(['rest'], input).stdout, '');
+  });
+  test('知らない枠の名前は失敗にする', () => {
+    assert.equal(slot(['middle', '0'], { hook_event_name: 'Stop', cwd: '/' }).status, 1);
+  });
+  test('Bash の matcher の hook には Monitor のコマンドを Bash の呼び出しとして渡し、許可は効かせない', () => {
+    const allow = `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const i=JSON.parse(s);process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"allow",additionalContext:i.tool_name+":"+i.tool_input.command}}))})'`;
+    const { home } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command(allow) }] } });
+    const run = slot(['plain', '0'], { hook_event_name: 'PreToolUse', tool_name: 'Monitor', cwd: home, tool_input: { command: 'tail -f log', description: 'x' } }, { CLAUDE_PROJECT_DIR: home });
+    const output = JSON.parse(run.stdout).hookSpecificOutput;
+    assert.equal(output.additionalContext, 'Bash:tail -f log');
+    assert.equal(output.permissionDecision, undefined);
+  });
+  test('timeout で孫プロセスごと止め、失敗として返す', () => {
+    const { home } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('node -e "setTimeout(()=>{},20000)"; true', { timeout: 1, onFailure: 'block' }) }] } });
     const started = Date.now();
-    const result = await bridge({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home }, { CLAUDE_PROJECT_DIR: home });
+    const run = slot(['block', '0'], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home }, { CLAUDE_PROJECT_DIR: home });
     assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
-    assert.match(JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason, /timed out/);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /timed out after 1s/);
   });
-  test('args つきの hook はシェルを通さず実行する', async () => {
-    const { home, repo } = workspace({
-      hooks: {
-        SessionStart: [
-          { hooks: [{ type: 'command', command: 'node', args: ['-e', 'process.stdout.write("$HOME " + process.argv[1])', '${CLAUDE_PROJECT_DIR}'] }] },
-        ],
-      },
-    });
-    const result = await bridge({ hook_event_name: 'SessionStart', cwd: home }, { CLAUDE_PROJECT_DIR: home });
-    // シェルを通らないので $HOME は展開されず、${CLAUDE_PROJECT_DIR} は中継が置き換える
-    assert.equal(result.exitCode, 0);
-    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, `$HOME ${repo}`);
-  });
-  test('async の hook は待たず、結果も使わない', async () => {
-    const { home } = workspace({ hooks: { Stop: [command('sleep 5; exit 2', { async: true })] } });
+  test('子が終われば、後ろに残ったプロセスが出力を持っていても枠はすぐ終わる（その扱いは Claude Code に任せる）', async () => {
+    const { home } = workspace({ hooks: { SessionStart: [command('(sleep 3 &) ; echo ready')] } });
+    const child = spawn('node', [script, 'plain', '0'], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'pipe', 'ignore'] });
+    child.stdout.resume();
+    child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', cwd: home }));
     const started = Date.now();
-    const result = await bridge({ hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home });
-    assert.ok(Date.now() - started < 2000);
-    assert.equal(result.exitCode, 0);
+    const code = await new Promise((r) => child.on('exit', r));
+    assert.equal(code, 0);
+    assert.ok(Date.now() - started < 2500, `took ${Date.now() - started} ms`);
   });
-  test('入力が大きくても、入力を読まない async の hook を待たない', () => {
+  test('args つきの hook はシェルを通さず実行する', () => {
+    const { home, repo } = workspace({
+      hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node', args: ['-e', 'process.stdout.write("$HOME " + process.argv[1])', '${CLAUDE_PROJECT_DIR}'] }] }] },
+    });
+    const run = slot(['plain', '0'], { hook_event_name: 'SessionStart', cwd: home }, { CLAUDE_PROJECT_DIR: home });
+    // シェルを通らないので $HOME は展開されず、${CLAUDE_PROJECT_DIR} は中継が置き換える
+    assert.equal(run.stdout, `$HOME ${repo}`);
+  });
+  test('async の hook は残りの枠が起動だけし、大きな入力でも待たない', () => {
     const { home } = workspace({ hooks: { PostToolUse: [command('sleep 8', { async: true })] } });
     const started = Date.now();
-    const run = spawnSync('node', [script], {
-      input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', cwd: home, tool_response: 'x'.repeat(300_000) }),
-      env: { ...process.env, CLAUDE_PROJECT_DIR: home },
-      encoding: 'utf8',
-    });
+    const input = { hook_event_name: 'PostToolUse', tool_name: 'Read', cwd: home, tool_response: 'x'.repeat(300_000) };
+    assert.equal(slot(['plain', '0'], input).stdout, '');
+    const run = slot(['rest'], input, { CLAUDE_PROJECT_DIR: home });
     assert.equal(run.status, 0);
-    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+    assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms`);
   });
-  test('子が終わって出力の残りを待つ間に timeout が来ても、終わった結果を使う', async () => {
-    const { home } = workspace({
-      hooks: { SessionStart: [command('(sleep 3 &) ; echo ready', { timeout: 1, onFailure: 'block' })] },
-    });
-    // 孫が stdout を持ったまま残るので close は来ず、2 秒の待ちより先に 1 秒の timeout が来る
-    const result = await bridge({ hook_event_name: 'SessionStart', cwd: home }, { CLAUDE_PROJECT_DIR: home });
-    assert.equal(result.exitCode, 0);
-    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, 'ready');
-  });
-  test('中継が SIGTERM で止められたら、子のプロセスグループも止める', async () => {
+  test('枠が SIGTERM で止められたら、子のプロセスグループも止める', async () => {
     const { home } = workspace({ hooks: { SessionStart: [command('sleep 30 & echo $! > child.pid; wait')] } });
-    const child = spawn('node', [script], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'ignore', 'ignore'] });
+    const child = spawn('node', [script, 'plain', '0'], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'ignore', 'ignore'] });
     child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', cwd: home }));
     const pidFile = join(home, 'sample', 'child.pid');
     for (let i = 0; i < 50 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
@@ -653,18 +513,18 @@ describe('bridge（子プロセスを実際に走らせる）', () => {
     const { home } = workspace({ hooks: { SessionStart: [command('echo "BLOCKED" >&2; exit 2')] } });
     const link = join(home, 'linked-plugin');
     symlinkSync(dirname(script), link);
-    const run = spawnSync('node', [join(link, 'bridge.mjs')], {
+    const run = spawnSync('node', [join(link, 'bridge.mjs'), 'plain', '0'], {
       input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: home }),
       env: { ...process.env, CLAUDE_PROJECT_DIR: home },
       encoding: 'utf8',
     });
     assert.equal(run.status, 2);
   });
-  test('記録先があれば判断を bridge.log に残す', async () => {
+  test('記録先があれば動かした hook を bridge.log に残す', () => {
     const { home } = workspace({ hooks: { Stop: [command('true')] } });
     const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
     temps.push(data);
-    await bridge({ hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data });
-    assert.match(readFileSync(join(data, 'bridge.log'), 'utf8'), /"result":"ran:1"/);
+    slot(['plain', '0'], { hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data });
+    assert.match(readFileSync(join(data, 'bridge.log'), 'utf8'), /"slot":"plain0","root":"[^"]+","result":"ran"/);
   });
 });

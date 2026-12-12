@@ -4,10 +4,13 @@
 // Claude Code はセッションを始めたディレクトリ（CLAUDE_PROJECT_DIR）の設定だけを読む。プロジェクトの
 // クラウドスレッドはリポジトリの外（/home/user）で始まり、リポジトリの .claude/settings.json の hooks が
 // 一度も読まれない。プラグインの hooks はクラウドセッションへ同期されて動くので、このスクリプトが
-// イベントごとに対象のリポジトリを見つけ、そのリポジトリの hooks を同じ入力で実行して結果をまとめて返す。
+// イベントごとに対象のリポジトリを見つけ、そのリポジトリの hooks を同じ入力で実行する。
+//
+// プラグインの hooks.json は各イベントに複数の「枠」を置き、枠ごとにこのスクリプトを引数つきで起動する。
+// 各枠はリポジトリの hook を 1 つだけ動かし、その stdout・stderr・終了コードをそのまま Claude Code へ返す。
+// 複数の hook の結果のまとめ方・出力の検査・onFailure の扱いは、Claude Code 自身が普段どおりに行う。
 //
 // 依存を持たない（node の標準ライブラリだけ）。どのリポジトリにも node はあるが bun があるとは限らないため。
-// 結果のまとめ方は Claude Code の hooks の仕様（https://code.claude.com/docs/en/hooks）に合わせる。
 
 import { spawn, spawnSync } from 'node:child_process';
 import {
@@ -36,8 +39,8 @@ const DEFAULT_TIMEOUT_SECONDS = { UserPromptSubmit: 30 };
 const FALLBACK_TIMEOUT_SECONDS = 600;
 
 /**
- * 子の hook に許す最長の時間。プラグイン側の timeout（hooks.json の 600 秒）より短くしておかないと、
- * 子が終わらないまま外側が先に切れ、onFailure:block の門が「止めない」失敗として扱われる。
+ * 子の hook に許す最長の時間。枠の timeout（hooks.json の 600 秒）より短くし、外側で切られる前に
+ * 子のプロセスグループごと止めて、timeout の失敗として返す。
  */
 export const MAX_ENTRY_TIMEOUT_SECONDS = 570;
 
@@ -62,9 +65,6 @@ const MATCH_FIELD = {
 
 /** `if` を評価するイベント。それ以外のイベントでは `if` を持つ hook は Claude Code でも動かない。 */
 const IF_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest', 'PermissionDenied']);
-
-/** 素の stdout を文脈として渡すイベント。 */
-const PLAIN_STDOUT_IS_CONTEXT = new Set(['UserPromptSubmit', 'SessionStart']);
 
 /**
  * Claude Code の matcher の解釈。空・`*`・未指定は全件。英数字と `_ - , |` と空白だけなら
@@ -338,7 +338,135 @@ function timeoutSeconds(entry, event) {
   return Math.min(given, MAX_ENTRY_TIMEOUT_SECONDS);
 }
 
-/** 起動中の子のプロセスグループ。bridge が止められたときにまとめて止める。 */
+/** 出力の項目。複数行の JSON のどれかがこれを持てば、Claude Code は出力を parse 失敗として扱う。 */
+const OUTPUT_FIELDS = ['continue', 'stopReason', 'suppressOutput', 'systemMessage', 'decision', 'reason', 'hookSpecificOutput', 'terminalSequence'];
+
+/**
+ * Claude Code と同じく、`{` で始まり `}` で終わるものだけを JSON として読む。
+ * 各行がそれぞれ JSON の複数行は、出力の項目を持つ行が無ければ素の文字列、あれば parse 失敗にする。
+ */
+export function classifyStdout(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return { kind: 'empty' };
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return { kind: 'plain', text: trimmed };
+  const lines = trimmed.split('\n').filter((line) => line.trim());
+  if (lines.length > 1) {
+    const parsed = lines.map((line) => {
+      try {
+        return { ok: true, value: JSON.parse(line) };
+      } catch {
+        return { ok: false };
+      }
+    });
+    if (parsed.every((line) => line.ok)) {
+      const setsField = parsed.some(({ value }) => value && typeof value === 'object' && !Array.isArray(value) && OUTPUT_FIELDS.some((key) => key in value));
+      return setsField ? { kind: 'invalid' } : { kind: 'plain', text: trimmed };
+    }
+  }
+  try {
+    const value = JSON.parse(trimmed);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return { kind: 'json', value };
+  } catch {
+    // 下で parse 失敗として扱う
+  }
+  return { kind: 'invalid' };
+}
+
+/**
+ * イベントごとの枠の数。hooks.json は各イベントに、普通の枠を PLAIN_SLOTS 個、onFailure:"block" の枠を
+ * BLOCK_SLOTS 個、残りを受け持つ枠を 1 個置く。1 つのツールの呼び出しに当たるリポジトリの hook がこれより多いと、
+ * 溢れた分は動かない（残りの枠が知らせ、PreToolUse・PermissionRequest では止める）。
+ */
+export const PLAIN_SLOTS = 6;
+export const BLOCK_SLOTS = 2;
+
+/** 枠の種類。hooks.json の引数と同じ名前。 */
+export const SLOT_KINDS = ['plain', 'block', 'rest'];
+
+/**
+ * リポジトリの外から来たコミットが HEAD にあれば、その理由を返す。無ければ null。
+ * origin のブランチに無いコミットのうち、origin 以外から取り込んだもの（フォークの PR のブランチ）が
+ * HEAD にあると、そのコミットの .claude/settings.json の hooks を誰の確認も無く動かすことになるため。
+ * セッションの中で作って未 push のコミットはどこからも取り込んでいないので、動かす。
+ */
+export function untrustedReason(root) {
+  const head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']);
+  if (!head) return null;
+  const branch = git(root, ['symbolic-ref', '-q', '--short', 'HEAD']);
+  if (branch) {
+    const merge = git(root, ['config', '--get', `branch.${branch}.merge`]);
+    if (merge?.startsWith('refs/pull/')) return `the branch ${branch} tracks ${merge}`;
+    const remote = git(root, ['config', '--get', `branch.${branch}.remote`]);
+    if (remote && remote !== 'origin' && remote !== '.') return `the branch ${branch} tracks ${remote}, not origin`;
+  }
+  const localOnly = (ref) => (git(root, ['rev-list', ref, '--not', '--remotes=origin']) ?? '').split('\n').filter(Boolean);
+  const unpushed = new Set(localOnly(head));
+  if (unpushed.size === 0) return null;
+  const refs = (git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/pull']) ?? '')
+    .split('\n')
+    .filter((ref) => ref && !ref.startsWith('refs/remotes/origin/'));
+  const fetchHead = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'FETCH_HEAD']);
+  if (fetchHead && existsSync(fetchHead)) {
+    for (const line of readFileSync(fetchHead, 'utf8').split('\n')) {
+      const sha = /^([0-9a-f]{40,64})\s/.exec(line)?.[1];
+      if (sha) refs.push(sha);
+    }
+  }
+  for (const ref of refs) {
+    if (localOnly(ref).some((commit) => unpushed.has(commit))) {
+      return `HEAD has commits fetched from ${ref.startsWith('refs/') ? ref : `${ref.slice(0, 12)} (FETCH_HEAD)`}, which are not on origin`;
+    }
+  }
+  return null;
+}
+
+function shortLabel(entry) {
+  const text = Array.isArray(entry.args) ? [entry.command, ...entry.args].join(' ') : entry.command;
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+}
+
+function ownersFrom(env) {
+  return env.REPO_HOOKS_BRIDGE_OWNERS ? env.REPO_HOOKS_BRIDGE_OWNERS.split(',').map((owner) => owner.trim()).filter(Boolean) : DEFAULT_OWNERS;
+}
+
+/**
+ * 1 回のイベントで動かすリポジトリの hook を枠に割り当てる。各枠のプロセスが同じ入力から同じ割り当てを
+ * 計算し、自分の枠の分だけを動かす。
+ */
+export function planEvent(input, env = process.env) {
+  const event = input?.hook_event_name;
+  const empty = { event, root: null, plain: [], block: [], background: [], notices: [], overflow: [] };
+  const owners = ownersFrom(env);
+  const root = resolveRepoRoot(input, owners, env.HOME ?? process.env.HOME);
+  if (!root) return { ...empty, skip: 'no-repo' };
+  if (!isAllowedRepo(root, owners)) return { ...empty, root, skip: 'not-allowed' };
+  if (nativeHooksActive(root, env.CLAUDE_PROJECT_DIR)) return { ...empty, root, skip: 'native' };
+  const readErrors = [];
+  const { run, skipped } = selectEntries(readHooks(root, readErrors), input);
+  if (run.length === 0 && skipped.length === 0 && readErrors.length === 0) return { ...empty, root, skip: 'no-entries' };
+  const reason = untrustedReason(root);
+  if (reason) {
+    return { ...empty, root, skip: 'untrusted', notices: [`repo-hooks did not run the hooks of ${root}: ${reason}. Check the hooks before running them yourself.`] };
+  }
+  const forwarded = typeof input.cwd === 'string' && isInside(input.cwd, root) ? input : { ...input, cwd: root };
+  const waited = run.filter((entry) => entry.async !== true && entry.asyncRewake !== true);
+  const plain = waited.filter((entry) => entry.onFailure !== 'block');
+  const block = waited.filter((entry) => entry.onFailure === 'block');
+  return {
+    event,
+    root,
+    cwd: existsSync(forwarded.cwd) ? forwarded.cwd : root,
+    stdin: JSON.stringify(forwarded),
+    bashStdin: JSON.stringify(asBashInput(forwarded)),
+    plain: plain.slice(0, PLAIN_SLOTS),
+    block: block.slice(0, BLOCK_SLOTS),
+    background: run.filter((entry) => entry.async === true || entry.asyncRewake === true),
+    notices: [...readErrors, ...skipped.map(({ entry, why }) => `repo hook skipped (${why}): ${shortLabel(entry)}`)],
+    overflow: [...plain.slice(PLAIN_SLOTS), ...block.slice(BLOCK_SLOTS)],
+  };
+}
+
+/** 起動中の子のプロセスグループ。枠のプロセスが止められたときにまとめて止める。 */
 const liveGroups = new Set();
 
 function childEnv(root) {
@@ -386,401 +514,124 @@ function startInBackground(entry, root, cwd, stdin) {
   }
 }
 
-function runEntry(entry, root, cwd, stdin, event) {
-  const timeoutMs = timeoutSeconds(entry, event) * 1000;
+/**
+ * Bash の matcher だけで Monitor に当たった hook の出力から、許可と入力の差し替えを除く
+ * （Claude Code はこの hook の allow と updatedInput を使わない）。JSON でなければそのまま返す。
+ */
+export function stripAsBashOutput(text) {
+  const parsed = classifyStdout(text);
+  if (parsed.kind !== 'json') return text;
+  const hso = parsed.value.hookSpecificOutput;
+  if (hso && typeof hso === 'object') {
+    if (hso.permissionDecision === 'allow') {
+      delete hso.permissionDecision;
+      delete hso.permissionDecisionReason;
+    }
+    delete hso.updatedInput;
+    if (hso.decision && typeof hso.decision === 'object') {
+      if (hso.decision.behavior === 'allow') delete hso.decision;
+      else delete hso.decision.updatedInput;
+    }
+  }
+  return JSON.stringify(parsed.value);
+}
+
+/**
+ * 枠に割り当てた 1 つの hook を動かす。stdout・stderr は Claude Code へそのまま流し、終了コードもそのまま返す。
+ * 結果のまとめ方・出力の検査・onFailure・後ろに残ったプロセスの扱いは Claude Code 自身が行う。
+ * timeout だけはここで測る（枠の timeout は hook ごとに変えられないため）。
+ */
+export function runSlotEntry(entry, plan) {
+  const asBash = entry[AS_BASH] === true;
+  const timeoutMs = timeoutSeconds(entry, plan.event) * 1000;
   return new Promise((done) => {
     let child;
     try {
-      child = spawnEntry(entry, root, cwd, ['pipe', 'pipe', 'pipe']);
+      // Monitor に当たった Bash の hook だけは出力を書き換えるので受け取る。
+      child = spawnEntry(entry, plan.root, plan.cwd, ['pipe', asBash ? 'pipe' : 'inherit', 'inherit']);
     } catch (error) {
-      done({ entry, code: null, stdout: '', stderr: String(error?.message ?? error), timedOut: false });
+      process.stderr.write(`repo hook could not start (${error?.message ?? error}): ${shortLabel(entry)}\n`);
+      done(1);
       return;
     }
     if (child.pid) liveGroups.add(child.pid);
     let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    let settled = false;
     let exitCode = null;
-    let exitSignal = null;
-    let quiet = false;
-    const finish = () => {
+    let settled = false;
+    const finish = (code) => {
       if (settled) return;
       settled = true;
-      liveGroups.delete(child.pid);
       clearTimeout(timer);
       clearTimeout(drainTimer);
-      child.stdout.destroy();
-      child.stderr.destroy();
-      done({ entry, code: exitCode, signal: exitSignal, stdout, stderr, timedOut, quiet });
+      liveGroups.delete(child.pid);
+      if (asBash) {
+        child.stdout.destroy();
+        if (stdout) process.stdout.write(stripAsBashOutput(stdout));
+      }
+      done(code);
     };
     let drainTimer;
-    // 子が起こした孫プロセスまで止めるため、プロセスグループごと終わらせる。
     const timer = setTimeout(() => {
-      // 子が終わって出力の残りを待っている間なら、timeout ではなく終わった結果として扱う。
-      if (exitCode !== null || exitSignal !== null) {
-        quiet = true;
-        finish();
-        return;
-      }
-      timedOut = true;
       try {
         process.kill(-child.pid, 'SIGKILL');
       } catch {
         child.kill('SIGKILL');
       }
-      finish();
+      process.stderr.write(`repo hook timed out after ${timeoutMs / 1000}s: ${shortLabel(entry)}\n`);
+      finish(1);
     }, timeoutMs);
-    child.stdout.on('data', (chunk) => (stdout += chunk));
-    child.stderr.on('data', (chunk) => (stderr += chunk));
+    child.stdout?.on('data', (chunk) => (stdout += chunk));
     child.on('error', (error) => {
-      stderr += String(error?.message ?? error);
-      finish();
+      process.stderr.write(`repo hook could not start (${error?.message ?? error}): ${shortLabel(entry)}\n`);
+      finish(1);
     });
-    child.on('exit', (code, signal) => {
-      exitCode = code;
-      exitSignal = signal;
-      // 孫が出力を持ったまま残ると close が来ないので、少し待って打ち切る（扱いは mergeResults の quiet）。
-      drainTimer = setTimeout(() => {
-        quiet = true;
-        finish();
-      }, DRAIN_MS);
+    child.on('exit', (code) => {
+      // シグナルで終わった hook は 0・2 以外の失敗として扱う。
+      exitCode = code ?? 1;
+      if (!asBash) return finish(exitCode);
+      // 出力を受け取る hook は、後ろに残ったプロセスが出力を持ったままなら少し待って打ち切る（Claude Code と同じ最大 10 秒）。
+      drainTimer = setTimeout(() => finish(exitCode), DRAIN_MS);
     });
-    child.on('close', finish);
+    child.on('close', () => exitCode !== null && finish(exitCode));
     child.stdin.on('error', () => {});
-    child.stdin.end(stdin);
+    child.stdin.end(asBash ? plan.bashStdin : plan.stdin);
   });
 }
 
-/** 出力の項目。複数行の JSON のどれかがこれを持てば、Claude Code は出力を parse 失敗として扱う。 */
-const OUTPUT_FIELDS = ['continue', 'stopReason', 'suppressOutput', 'systemMessage', 'decision', 'reason', 'hookSpecificOutput', 'terminalSequence'];
-
-/**
- * Claude Code と同じく、`{` で始まり `}` で終わるものだけを JSON として読む。
- * 各行がそれぞれ JSON の複数行は、出力の項目を持つ行が無ければ素の文字列、あれば parse 失敗にする。
- */
-export function classifyStdout(text) {
-  const trimmed = text.trim();
-  if (!trimmed) return { kind: 'empty' };
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return { kind: 'plain', text: trimmed };
-  const lines = trimmed.split('\n').filter((line) => line.trim());
-  if (lines.length > 1) {
-    const parsed = lines.map((line) => {
-      try {
-        return { ok: true, value: JSON.parse(line) };
-      } catch {
-        return { ok: false };
-      }
-    });
-    if (parsed.every((line) => line.ok)) {
-      const setsField = parsed.some(({ value }) => value && typeof value === 'object' && !Array.isArray(value) && OUTPUT_FIELDS.some((key) => key in value));
-      return setsField ? { kind: 'invalid' } : { kind: 'plain', text: trimmed };
-    }
-  }
+/** 同じセッションで同じ知らせを繰り返さない。記録先が無ければ毎回出す。 */
+function firstTimeInSession(text, input, env) {
+  const dataDir = env.CLAUDE_PLUGIN_DATA;
+  if (!dataDir || !existsSync(dataDir) || typeof input?.session_id !== 'string') return true;
+  const file = join(dataDir, 'notices.jsonl');
+  const key = JSON.stringify([input.session_id, text]);
   try {
-    const value = JSON.parse(trimmed);
-    if (value && typeof value === 'object' && !Array.isArray(value)) return { kind: 'json', value };
+    if (existsSync(file) && readFileSync(file, 'utf8').split('\n').includes(key)) return false;
+    if (existsSync(file) && statSync(file).size > 256 * 1024) truncateSync(file, 0);
+    appendFileSync(file, `${key}\n`);
   } catch {
-    // 下で parse 失敗として扱う
+    // 記録できなくても知らせる
   }
-  return { kind: 'invalid' };
-}
-
-const PERMISSION_RANK = { deny: 4, defer: 3, ask: 2, allow: 1 };
-const LEGACY_PRE_TOOL_DECISION = { block: 'deny', approve: 'allow' };
-
-/** 出力を握ったままの孫を残した hook の出力を信用せず止めるイベント。 */
-const QUIET_BLOCKS = new Set(['PreToolUse', 'PermissionRequest']);
-
-/** onFailure:"block" が効かないイベント（Claude Code の仕様。止まれなくなるだけなので）。 */
-const ON_FAILURE_IGNORED = new Set(['Stop', 'SubagentStop']);
-
-/** exit 2 が判断として読まれないイベント。PermissionRequest は stderr を利用者に見せ、ほかは捨てる。 */
-const EXIT2_NOT_A_DECISION = new Set(['PermissionRequest', 'PermissionDenied', 'Notification', 'StopFailure']);
-
-/** スクリプトが無いときの exit 2 を、止める理由ではなくエラーとして扱うイベント（Claude Code と同じ）。 */
-const MISSING_SCRIPT_IS_ERROR = new Set(['Stop', 'SubagentStop']);
-const MISSING_SCRIPT = /no such file|can't open|cannot open/i;
-
-/** hookSpecificOutput の項目のうち、型が決まっているもの。違う型の値は捨てる（ほかの hook の判断を巻き込まないため）。 */
-const FIELD_TYPES = {
-  updatedInput: 'object',
-  // MCP のツールの出力は文字列か content block の配列でもよい（Claude Code の hooks の仕様）。
-  updatedToolOutput: 'output',
-  updatedMCPToolOutput: 'output',
-  updatedPermissions: 'array',
-  terminalSequence: 'string',
-};
-
-function hasType(value, type) {
-  if (type === 'output') return typeof value === 'string' || (value !== null && typeof value === 'object');
-  if (type === 'array') return Array.isArray(value);
-  if (type === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value);
-  return typeof value === type;
+  return true;
 }
 
 /**
- * 止めるときに JSON で返すイベント。exit 2 で返すと、別の子が出した JSON の理由だけが使われて
- * exit 2 の stderr が消えたり、プラグインの UserPromptSubmit で「スクリプトが無い」扱いに格下げされたり
- * するため、止める理由をすべて JSON の reason に入れて exit 0 で返す。
+ * 残りの枠。async の hook を起動し、飛ばした hook・読めない設定・動かせなかった理由を知らせる。
+ * 枠から溢れた hook があれば、ゲートが動かないまま進まないよう PreToolUse・PermissionRequest では止める。
  */
-const BLOCK_WITH_DECISION = new Set(['UserPromptSubmit', 'Stop', 'SubagentStop', 'PostToolUse', 'PostToolUseFailure', 'PostToolBatch']);
-
-/** 出力の最上位の項目のうち、型が決まっているもの。 */
-const TOP_FIELD_TYPES = {
-  continue: 'boolean',
-  suppressOutput: 'boolean',
-  stopReason: 'string',
-  systemMessage: 'string',
-  decision: 'string',
-  reason: 'string',
-  terminalSequence: 'string',
-  hookSpecificOutput: 'object',
-};
-
-/** hookSpecificOutput の項目のうち、上のほかに型が決まっているもの。 */
-const HSO_FIELD_TYPES = { ...FIELD_TYPES, additionalContext: 'string', permissionDecision: 'string', permissionDecisionReason: 'string', decision: 'object' };
-
-/**
- * Claude Code は出力の型が合わないと出力全体を捨てて失敗として扱う（onFailure:"block" なら止める）。
- * 同じく扱うため、既知の項目の型と hookEventName の食い違いを見つけたら、その内容を返す。
- */
-function schemaProblem(json, event) {
-  for (const [key, type] of Object.entries(TOP_FIELD_TYPES)) {
-    if (json[key] !== undefined && !hasType(json[key], type)) return `${key} is not ${type === 'object' ? 'an object' : `a ${type}`}`;
+export function restOutput(plan, input, env = process.env) {
+  for (const entry of plan.background) startInBackground(entry, plan.root, plan.cwd, entry[AS_BASH] === true ? plan.bashStdin : plan.stdin);
+  if (plan.overflow.length > 0) {
+    const reason = `repo-hooks has no slot for ${plan.overflow.length} more repo hook(s) on ${plan.event}, so they did not run: ${plan.overflow.map(shortLabel).join(', ')}`;
+    if (plan.event === 'PreToolUse') {
+      return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+    }
+    if (plan.event === 'PermissionRequest') {
+      return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: reason } } });
+    }
+    plan.notices.push(reason);
   }
-  const hso = json.hookSpecificOutput;
-  if (!hso) return null;
-  // hookEventName は hookSpecificOutput に必須（Claude Code の hooks の仕様）。
-  if (hso.hookEventName !== event) return `hookEventName ${hso.hookEventName ?? '(missing)'} on ${event}`;
-  for (const [key, type] of Object.entries(HSO_FIELD_TYPES)) {
-    // null を受け付けるかは確かめていないので、失敗にせず下でその項目だけを捨てる。
-    if (hso[key] !== undefined && hso[key] !== null && !hasType(hso[key], type)) return `${key} has the wrong type`;
-  }
-  return null;
-}
-
-/** JSON の出力が止める判断（block・deny）を持つか。 */
-function makesBlockingDecision(json) {
-  const hso = json.hookSpecificOutput;
-  return (
-    json.decision === 'block' ||
-    (hso && typeof hso === 'object' && (hso.permissionDecision === 'deny' || (hso.decision && typeof hso.decision === 'object' && hso.decision.behavior === 'deny')))
-  );
-}
-
-function shortLabel(entry) {
-  const text = Array.isArray(entry.args) ? [entry.command, ...entry.args].join(' ') : entry.command;
-  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
-}
-
-/** 複数の hook が同じキーを返したときの合わせ方。同じ値ならそのまま、真偽値は OR、配列は連結、それ以外の食い違いは捨てる。 */
-/**
- * 入力・出力を丸ごと差し替える項目。配列（content block）でも合わせると中身が重複するので合わせない。
- * 食い違ったときは Claude Code と同じく 1 つを使う（設定の順で最後のもの）。差し替えを捨てると、
- * 秘密を伏せる hook があっても元の値が届いてしまうため。
- */
-const REPLACEMENT_FIELDS = new Set(['updatedInput', 'updatedToolOutput', 'updatedMCPToolOutput']);
-
-/** 複数の hook の値を連結する文字列の項目と、その上限（Claude Code が 1 回の呼び出しで合計に掛ける上限）。 */
-const JOINED_STRING_FIELDS = { classifierContext: { separator: '\n\n', limit: 2000 }, terminalSequence: { separator: '', limit: Infinity } };
-
-/** キーの順に左右されない JSON の文字列。同じ値かどうかの比較に使う。 */
-function canonical(value) {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
-
-function combineValues(values, { union = true } = {}) {
-  const distinct = [...new Map(values.map((value) => [canonical(value), value])).values()];
-  if (distinct.length === 1) return { ok: true, value: distinct[0] };
-  if (!union) return { ok: false };
-  if (distinct.every((value) => typeof value === 'boolean')) return { ok: true, value: distinct.includes(true) };
-  if (distinct.every(Array.isArray)) return { ok: true, value: [...new Map(distinct.flat().map((v) => [canonical(v), v])).values()] };
-  return { ok: false };
-}
-
-/**
- * 子の結果を 1 つの hook の結果にまとめる（Claude Code の hooks の仕様に合わせる）。
- * - exit 2 と、onFailure:block の hook の失敗（0・2 以外の exit、timeout、壊れた JSON）は止める。
- *   止め方はイベントごとに Claude Code と同じ効き目になるものを選ぶ（PreToolUse は deny、
- *   PermissionRequest は decision.behavior:"deny"、Stop などは decision:"block"、それ以外は exit 2）。
- * - 0・2 以外の exit でも、正しい JSON を出していればその内容を使う。
- * - 権限は deny > defer > ask > allow の強い方。文脈・理由・メッセージは連結する。
- * - 同じキーを複数の hook が食い違う値で返したときは、どちらの判断がどちらの値を見たのか分からないので捨てて知らせる。
- */
-export function mergeResults(event, results, skipped = [], extraNotices = []) {
-  const blockMessages = [];
-  const notices = [...extraNotices, ...skipped.map(({ entry, why }) => `repo hook skipped (${why}): ${shortLabel(entry)}`)];
-  const contexts = [];
-  const plainOut = [];
-  const output = {};
-  const collected = {};
-  const permissionDecisions = [];
-  let permission = null;
-  const permissionReasons = { deny: [], defer: [], ask: [], allow: [] };
-  const blockReasons = [];
-  const stopReasons = [];
-
-  const addPermission = (value, reason) => {
-    if (!PERMISSION_RANK[value]) return;
-    if (!permission || PERMISSION_RANK[value] > PERMISSION_RANK[permission]) permission = value;
-    if (reason) permissionReasons[value].push(reason);
-  };
-
-  for (const result of results) {
-    const { entry } = result;
-    const label = shortLabel(entry);
-    // 出力を握ったままの孫を残した hook。Claude Code は PreToolUse で何かを出力していればツールの呼び出しを止める
-    // （stdio went quiet）。中継は許可の判断になる PermissionRequest も同じに扱い、ほかのイベントでは読めた分を使う。
-    if (result.quiet && !result.timedOut) {
-      if (QUIET_BLOCKS.has(event) && result.stdout.trim()) {
-        blockMessages.push(`repo hook left a background process holding its output (stdio went quiet); refusing to honor its output: ${label}`);
-        continue;
-      }
-      notices.push(`repo hook left a background process holding its output: ${label}`);
-    }
-    let out = result.timedOut ? { kind: 'empty' } : classifyStdout(result.stdout);
-    let schemaError = null;
-    if (out.kind === 'json') {
-      schemaError = schemaProblem(out.value, event);
-      if (schemaError) out = { kind: 'invalid' };
-    }
-    const blocksOnFailure = entry.onFailure === 'block' && !ON_FAILURE_IGNORED.has(event);
-    const failed = result.timedOut || (result.code !== 0 && result.code !== 2) || out.kind === 'invalid';
-    const jsonBlocks = out.kind === 'json' && makesBlockingDecision(out.value);
-    if (result.code === 2 && !result.timedOut) {
-      // JSON が止める判断を持つときは、Claude Code と同じくその理由を使い、stderr は使わない（下の JSON の処理で止める）。
-      const message = result.stderr.trim() || `repo hook blocked: ${label}`;
-      const missingScript = MISSING_SCRIPT_IS_ERROR.has(event) && !result.stdout.trim() && MISSING_SCRIPT.test(result.stderr);
-      if (!jsonBlocks) {
-        if (event === 'PermissionRequest' || missingScript) notices.push(message);
-        else if (!EXIT2_NOT_A_DECISION.has(event)) blockMessages.push(message);
-      }
-    } else if (failed && (blocksOnFailure || out.kind !== 'json')) {
-      const why = result.timedOut ? 'timed out' : schemaError ? `printed JSON that does not match the schema (${schemaError})` : out.kind === 'invalid' ? 'printed invalid JSON' : result.signal ? `was killed by ${result.signal}` : `exited with ${result.code}`;
-      const detail = `repo hook ${why}: ${label}${result.stderr.trim() ? `\n${result.stderr.trim().slice(0, 2000)}` : ''}`;
-      if (blocksOnFailure) blockMessages.push(detail);
-      else notices.push(detail);
-      continue;
-    }
-    if (out.kind === 'plain') {
-      if (result.code === 2) continue;
-      if (PLAIN_STDOUT_IS_CONTEXT.has(event)) contexts.push(out.text);
-      else if (event === 'PreCompact') plainOut.push(out.text);
-      continue;
-    }
-    if (out.kind !== 'json') continue;
-    const json = out.value;
-    if (json.continue === false) {
-      output.continue = false;
-      if (json.stopReason) stopReasons.push(json.stopReason);
-    }
-    if (json.suppressOutput === true) output.suppressOutput = true;
-    if (typeof json.systemMessage === 'string' && json.systemMessage) notices.push(json.systemMessage);
-    if (json.terminalSequence !== undefined) (collected.terminalSequence ??= []).push(json.terminalSequence);
-    // Bash の matcher だけで Monitor に当たった hook の allow と updatedInput は、Claude Code でも効かない。
-    const asBash = entry[AS_BASH] === true;
-    if (event === 'PreToolUse' && LEGACY_PRE_TOOL_DECISION[json.decision]) {
-      if (!(asBash && LEGACY_PRE_TOOL_DECISION[json.decision] === 'allow')) addPermission(LEGACY_PRE_TOOL_DECISION[json.decision], json.reason);
-    } else if (json.decision === 'block') {
-      blockReasons.push(json.reason ?? '');
-    }
-    const hso = json.hookSpecificOutput;
-    if (!hso || typeof hso !== 'object') continue;
-    for (const [key, value] of Object.entries(hso)) {
-      if (key === 'hookEventName' || key === 'permissionDecisionReason' || (HSO_FIELD_TYPES[key] && value === null)) continue;
-      if (key === 'additionalContext') {
-        if (typeof value === 'string' && value) contexts.push(value);
-      } else if (key === 'permissionDecision') {
-        if (!(asBash && value === 'allow')) addPermission(value, hso.permissionDecisionReason);
-      } else if (key === 'decision' && value && typeof value === 'object') {
-        if (!(asBash && value.behavior !== 'deny')) permissionDecisions.push(value);
-      } else if (asBash && key === 'updatedInput') {
-        continue;
-      } else {
-        (collected[`hso:${key}`] ??= []).push(value);
-      }
-    }
-  }
-
-  const specific = {};
-  for (const [name, values] of Object.entries(collected)) {
-    const key = name.replace(/^hso:/, '');
-    const replacement = name.startsWith('hso:') && REPLACEMENT_FIELDS.has(key);
-    const joined = JOINED_STRING_FIELDS[key];
-    let combined = combineValues(values, { union: !replacement });
-    if (!combined.ok && joined && values.every((value) => typeof value === 'string')) {
-      const distinct = [...new Set(values)];
-      combined = { ok: true, value: distinct.join(joined.separator).slice(0, joined.limit) };
-    }
-    if (!combined.ok && replacement) {
-      notices.push(`repo hooks: ${values.length} hooks returned different ${key}; repo-hooks used the last one in settings order`);
-      combined = { ok: true, value: values[values.length - 1] };
-      // どの書き換えを使ったかを利用者が確かめられるよう、入力の書き換えが食い違ったら許可を確認に上げる。
-      if (key === 'updatedInput' && (!permission || permission === 'allow')) permission = 'ask';
-    }
-    if (!combined.ok) {
-      notices.push(`repo hooks: ${values.length} hooks returned different ${key}; repo-hooks used none of them`);
-    } else if (name.startsWith('hso:')) {
-      specific[key] = combined.value;
-    } else {
-      output[key] = combined.value;
-    }
-  }
-  const denies = permissionDecisions.filter((d) => d.behavior === 'deny');
-  if (blockMessages.length > 0 && event === 'PermissionRequest') denies.unshift({ behavior: 'deny', message: blockMessages.join('\n\n') });
-  if (denies.length > 0) {
-    // PermissionRequest: 拒否が 1 つでもあれば拒否。理由はすべて残し、interrupt はどれかが求めれば付ける。
-    const message = denies.map((d) => d.message).filter(Boolean).join('\n\n');
-    specific.decision = { behavior: 'deny', ...(message ? { message } : {}), ...(denies.some((d) => d.interrupt === true) ? { interrupt: true } : {}) };
-  } else if (permissionDecisions.length > 0) {
-    const combined = combineValues(permissionDecisions);
-    if (combined.ok) specific.decision = combined.value;
-    // 許可どうしが食い違うときは、どの hook も認めていない形で許可しないよう、判断を返さず確認を出させる。
-    else notices.push('repo hooks: several hooks allowed the request with different changes; repo-hooks left the decision to you');
-  }
-
-  if (blockMessages.length > 0) {
-    if (event === 'PreToolUse') {
-      permission = 'deny';
-      permissionReasons.deny.unshift(...blockMessages);
-    } else if (event === 'PermissionRequest') {
-      // 上で拒否に含めた
-    } else if (BLOCK_WITH_DECISION.has(event)) {
-      blockReasons.unshift(...blockMessages);
-    }
-  }
-  if (blockReasons.length > 0) {
-    output.decision = 'block';
-    output.reason = blockReasons.filter(Boolean).join('\n\n');
-  }
-  if (stopReasons.length > 0) output.stopReason = stopReasons.join('\n\n');
-  if (notices.length > 0) output.systemMessage = notices.join('\n\n');
-  if (permission) {
-    specific.permissionDecision = permission;
-    const reasons = permissionReasons[permission];
-    if (reasons.length > 0) specific.permissionDecisionReason = reasons.join('\n\n');
-  }
-  if (contexts.length > 0) specific.additionalContext = contexts.join('\n\n');
-  if (Object.keys(specific).length > 0) output.hookSpecificOutput = { hookEventName: event, ...specific };
-
-  // PreCompact の素の stdout は要約への指示になる。Claude Code は PreCompact の systemMessage・continue を捨てるので、
-  // 止める判断が無ければ指示の方を返す。
-  const preferPlain = event === 'PreCompact' && plainOut.length > 0 && output.decision !== 'block';
-  const hasJson = Object.keys(output).length > 0 && !preferPlain;
-  const stdout = hasJson ? JSON.stringify(output) : plainOut.join('\n\n');
-  const blockedByJson = event === 'PreToolUse' || event === 'PermissionRequest' || BLOCK_WITH_DECISION.has(event);
-  if (blockMessages.length > 0 && !blockedByJson) {
-    return { exitCode: 2, stdout, stderr: blockMessages.join('\n\n') };
-  }
-  return { exitCode: 0, stdout, stderr: '' };
+  const fresh = plan.notices.filter((text) => firstTimeInSession(text, input, env));
+  return fresh.length > 0 ? JSON.stringify({ systemMessage: fresh.join('\n') }) : '';
 }
 
 function log(record, env = process.env) {
@@ -801,48 +652,25 @@ function isInside(path, root) {
   return Boolean(a && b && (a === b || a.startsWith(`${b}${sep}`)));
 }
 
-const NOTHING = { exitCode: 0, stdout: '', stderr: '' };
+const NO_OUTPUT = { exitCode: 0, stdout: '' };
 
-/** 1 回のイベントを処理する。戻り値は { exitCode, stdout, stderr }。 */
-export async function bridge(input, env = process.env) {
-  const event = input?.hook_event_name;
-  const base = { event, tool: input?.tool_name, projectDir: env.CLAUDE_PROJECT_DIR ?? null };
-  const owners = env.REPO_HOOKS_BRIDGE_OWNERS
-    ? env.REPO_HOOKS_BRIDGE_OWNERS.split(',').map((owner) => owner.trim()).filter(Boolean)
-    : DEFAULT_OWNERS;
-  const root = resolveRepoRoot(input, owners, env.HOME ?? process.env.HOME);
-  if (!root) {
-    log({ ...base, result: 'skip:no-repo', cwd: input?.cwd }, env);
-    return NOTHING;
+/**
+ * 1 つの枠の仕事をする。kind は plain・block・rest、index は同じ種類の枠の何番目か。
+ * plain・block の枠は stdout・stderr を子に任せるので、戻り値の stdout は空になる。
+ */
+export async function runSlot(kind, index, input, env = process.env) {
+  const plan = planEvent(input, env);
+  const base = { event: plan.event, tool: input?.tool_name, slot: `${kind}${kind === 'rest' ? '' : index}`, root: plan.root };
+  if (kind === 'rest') {
+    const stdout = restOutput(plan, input, env);
+    log({ ...base, result: plan.skip ? `skip:${plan.skip}` : 'rest', background: plan.background.length, overflow: plan.overflow.length }, env);
+    return { exitCode: 0, stdout };
   }
-  if (!isAllowedRepo(root, owners)) {
-    log({ ...base, root, result: 'skip:not-allowed' }, env);
-    return NOTHING;
-  }
-  if (nativeHooksActive(root, env.CLAUDE_PROJECT_DIR)) {
-    log({ ...base, root, result: 'skip:native' }, env);
-    return NOTHING;
-  }
-  const readErrors = [];
-  const { run, skipped } = selectEntries(readHooks(root, readErrors), input);
-  if (run.length === 0 && skipped.length === 0 && readErrors.length === 0) {
-    log({ ...base, root, result: 'skip:no-entries' }, env);
-    return NOTHING;
-  }
-  const forwarded = typeof input.cwd === 'string' && isInside(input.cwd, root) ? input : { ...input, cwd: root };
-  const cwd = existsSync(forwarded.cwd) ? forwarded.cwd : root;
-  const stdin = JSON.stringify(forwarded);
-  const bashStdin = JSON.stringify(asBashInput(forwarded));
-  const inputFor = (entry) => (entry[AS_BASH] === true ? bashStdin : stdin);
-  const waited = [];
-  for (const entry of run) {
-    if (entry.async === true || entry.asyncRewake === true) startInBackground(entry, root, cwd, inputFor(entry));
-    else waited.push(entry);
-  }
-  const results = await Promise.all(waited.map((entry) => runEntry(entry, root, cwd, inputFor(entry), event)));
-  const merged = mergeResults(event, results, skipped, readErrors);
-  log({ ...base, root, result: `ran:${run.length}`, skipped: skipped.length, exitCode: merged.exitCode }, env);
-  return merged;
+  const entry = plan[kind]?.[index];
+  if (!entry) return NO_OUTPUT;
+  const exitCode = await runSlotEntry(entry, plan);
+  log({ ...base, result: 'ran', command: shortLabel(entry), exitCode }, env);
+  return { exitCode, stdout: '' };
 }
 
 async function readStdin() {
@@ -851,7 +679,7 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** 中継が止められたとき（Claude Code の timeout や中断）に、走らせている子のプロセスグループも止める。 */
+/** 枠のプロセスが止められたとき（Claude Code の timeout や中断）に、走らせている子のプロセスグループも止める。 */
 function killLiveGroups() {
   for (const pid of liveGroups) {
     try {
@@ -865,11 +693,11 @@ function killLiveGroups() {
 
 /**
  * 出力を書き切ってから終わるよう、process.exit は呼ばずに exitCode だけ決める。
- * 待たない子（async）のパイプなどでイベントループが残っても、5 秒で打ち切る。
+ * stdout を子に渡したので、子の孫が出力を持ったまま残っていても枠のプロセスは待たない（その扱いは Claude Code が決める）。
  */
 function exitWith(exitCode) {
   process.exitCode = exitCode;
-  setTimeout(() => process.exit(exitCode), 5000).unref();
+  setTimeout(() => process.exit(exitCode), 1000).unref();
 }
 
 async function main() {
@@ -878,6 +706,13 @@ async function main() {
       killLiveGroups();
       process.exit(128 + constants.signals[signal]);
     });
+  }
+  const [kind, rawIndex] = process.argv.slice(2);
+  const index = Number(rawIndex ?? 0);
+  if (!SLOT_KINDS.includes(kind) || !Number.isInteger(index) || index < 0) {
+    process.stderr.write(`repo-hooks: unknown slot ${process.argv.slice(2).join(' ')}\n`);
+    exitWith(1);
+    return;
   }
   let input;
   try {
@@ -888,16 +723,15 @@ async function main() {
   }
   let result;
   try {
-    result = await bridge(input);
+    result = await runSlot(kind, index, input);
   } catch (error) {
-    // 中継自体の不具合で全ツールを止めない。理由だけ利用者に見せる。
-    log({ event: input?.hook_event_name, result: 'error', message: String(error?.stack ?? error) });
-    process.stdout.write(JSON.stringify({ systemMessage: `repo-hooks bridge failed: ${error?.message ?? error}` }));
+    // 中継自体の不具合で全ツールを止めない。理由は残りの枠だけが知らせる（枠ごとに同じ知らせを出さないため）。
+    log({ event: input?.hook_event_name, slot: `${kind}${index}`, result: 'error', message: String(error?.stack ?? error) });
+    if (kind === 'rest') process.stdout.write(JSON.stringify({ systemMessage: `repo-hooks bridge failed: ${error?.message ?? error}` }));
     exitWith(0);
     return;
   }
   if (result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
   exitWith(result.exitCode);
 }
 
