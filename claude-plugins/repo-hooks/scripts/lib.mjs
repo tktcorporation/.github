@@ -96,43 +96,25 @@ export function candidateRepoRoots(input, owners = DEFAULT_OWNERS) {
 }
 
 /**
- * resolveRepoRoots が見る cwd とファイルのパスのうち、上のどこかに .git があるのに git が最上位を答えないもの
- * （git が無い、safe.directory で拒まれる、設定が壊れているなど）。止める hook は、対象を決められないこれらを動かせなかったものとして扱う。
+ * resolveRepoRoots が見る cwd とファイルのパスについて、そのディレクトリから上へたどって .git を持つディレクトリを
+ * すべて git で開き、開けなかったもの（git が無い、safe.directory で拒まれる、設定が壊れているなど）を返す。
+ * 止める hook はこれが 1 つでもあれば、どの経路で対象を決めるかによらず動かせなかったものとして扱う。
+ * 対象を決める処理（サブモジュールから親へ・cwd からファイルのパスへ）は、git が読めないと黙って別の結論になるため、
+ * その処理ごとではなくここで 1 回確かめる。
  */
 export function unreadableRepoPaths(input) {
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
-  return [input?.cwd, toolInput.file_path, toolInput.notebook_path, toolInput.path].filter((path) => {
-    if (typeof path !== 'string' || !isAbsolute(path)) return false;
-    const dir = existingDirectory(path);
-    // .git の中やベアリポジトリは、作業ツリーが無いので最上位を答えないが、git は読めている。
-    if (!dir) return false;
-    if (git(dir, ['rev-parse', '--git-dir']) !== null) {
-      // サブモジュールは親の設定が壊れていても読めるので、親へたどれなかったのが親を読めないためでないかを確かめる。
-      const top = toplevelOf(path);
-      return top !== null && unreadableAbove(top);
-    }
-    let current = dir;
+  const unreadable = new Set();
+  for (const path of [input?.cwd, toolInput.file_path, toolInput.notebook_path, toolInput.path]) {
+    if (typeof path !== 'string' || !isAbsolute(path)) continue;
+    let current = existingDirectory(path);
     while (current) {
-      if (existsSync(join(current, '.git'))) return toplevelOf(path) === null;
+      if (existsSync(join(current, '.git')) && git(current, ['rev-parse', '--git-dir']) === null) unreadable.add(current);
       const parent = dirname(current);
       current = parent === current ? null : parent;
     }
-    return false;
-  });
-}
-
-/** top より上にある .git のリポジトリのどれかを、git が読めないか（入れ子のサブモジュールの、さらに上の親も見る）。 */
-function unreadableAbove(top) {
-  let current = dirname(top);
-  while (current) {
-    if (existsSync(join(current, '.git'))) {
-      const above = git(current, ['rev-parse', '--show-toplevel']);
-      return above === null || unreadableAbove(above);
-    }
-    const parent = dirname(current);
-    current = parent === current ? null : parent;
   }
-  return false;
+  return [...unreadable];
 }
 
 /**

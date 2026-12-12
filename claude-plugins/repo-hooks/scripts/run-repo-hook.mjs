@@ -48,13 +48,10 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   // 止める hook は、設定の有無と中身を読む前に、対象になりうるリポジトリを確かめる。
   const checked = new Set();
   if (block) {
+    // git が読めないと対象を決められず、黙って通るか別のリポジトリで動いてしまう。対象を決める前に 1 回だけ確かめる。
+    const [unreadable] = unreadableRepoPaths(input);
+    if (unreadable) return { skip: say`git could not read the repository at ${unreadable}`, block };
     const candidates = [...new Set([...candidateRepoRoots(input, owners), ...resolveRepoRoots(input, owners)])];
-    // git が読めないと対象を決められず、決められなければ黙って通るか、ファイルのパスの別のリポジトリで動いてしまう。
-    // 対象は cwd が先に決めるので、cwd が読めなければファイルのパスによらず止め、cwd で決まらなければファイルのパスも見る。
-    const unreadable = unreadableRepoPaths(input);
-    if (unreadable.includes(input?.cwd) || (candidates.length === 0 && unreadable.length > 0)) {
-      return { skip: say`git could not read the repository at ${unreadable[0]}`, block };
-    }
     for (const root of candidates.filter(notNative)) {
       const reason = untrustedReason(root);
       if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
