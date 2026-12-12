@@ -102,6 +102,30 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/outside-repo-notice.mjs"
+            ]
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.+__(?:github_)?create_pull_request$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/outside-repo-notice.mjs"
+            ]
+          }
+        ]
       }
     ],
     "PostToolUse": [

@@ -3,8 +3,9 @@
 // 依存を持たない（node の標準ライブラリだけ）。どのリポジトリにも node はあるが bun があるとは限らないため。
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 
 /** 中継の対象にする GitHub の owner。自分のリポジトリの hooks だけを実行する。 */
 export const DEFAULT_OWNERS = ['tktcorporation'];
@@ -55,33 +56,6 @@ function hasRepoSettings(root) {
   return ['settings.json', 'settings.local.json'].some((name) => existsSync(join(root, '.claude', name)));
 }
 
-/** シェルの 1 語（引用符つきも可）。 */
-const WORD = String.raw`(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))`;
-/**
- * コマンドのどこかにある cd・pushd・git -C。cwd がリポジトリの外のときだけ使う。git の -C の前の大域オプション
- * （-c k=v、--no-pager、--git-dir=… など）と、cd -- も読む。
- */
-const ANY_TARGET = new RegExp(
-  String.raw`(?:^|[\s;&|(])(?:(?:cd|pushd)(?:\s+--)?|git(?:\s+(?:-c\s*\S+|--[\w-]+(?:=\S+)?|-[pP]))*\s+-C)\s+${WORD}`,
-  'g',
-);
-
-/**
- * コマンド中のパスを絶対パスにする。`~` と `$HOME` を展開し、相対パスは cwd から解決する。
- * それ以外の変数や置換を含むものは決められないので null。
- */
-function shellPath(match, cwd, home) {
-  if (!match) return null;
-  const [, doubleQuoted, singleQuoted, bare] = match;
-  let path = singleQuoted ?? doubleQuoted ?? bare;
-  if (singleQuoted === undefined && home) {
-    path = path.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, home);
-  }
-  if (singleQuoted === undefined && /[$`]/.test(path)) return null;
-  if (isAbsolute(path)) return path;
-  return typeof cwd === 'string' && isAbsolute(cwd) ? resolve(cwd, path) : null;
-}
-
 /** パスを含むリポジトリのうち、設定を持ち許可した owner のもの（サブモジュールなら親をたどる）。 */
 function settingsRootOf(path, owners) {
   const root = toplevelOf(path);
@@ -89,79 +63,39 @@ function settingsRootOf(path, owners) {
 }
 
 /**
- * イベントの対象になりうるリポジトリの最上位ディレクトリの一覧。どれも設定を持つ許可した owner の git リポジトリ。
- * 入力の cwd がそうしたリポジトリの中なら、それだけを返す（別のリポジトリを触るときも、Claude Code と同じく
- * セッションのディレクトリの設定で動かす）。cwd がリポジトリの外なら、ツールが触るパスと、Bash のコマンドの中の
- * すべての cd・pushd・git -C の行き先（相対パス・~・$HOME も解決する）から集める。どれも無ければ、cwd の直下で
- * 設定を持ち許可した owner の git リポジトリをすべて返す（プロジェクトのスレッドはリポジトリを作業ディレクトリの
- * 直下に置く）。ツールの入力が GitHub のリポジトリを名指しするときは、origin がそのリポジトリのものに絞り、
- * 許可した owner のリポジトリなのに当たるものが無ければ errors に理由を足す。2 つ以上残れば、呼び出し側が
- * 動かせなかったものとして扱う。
+ * イベントの対象のリポジトリの最上位ディレクトリの一覧。どれも設定を持つ許可した owner の git リポジトリ。
+ * 入力の cwd（Claude が cd した後のディレクトリ。hooks の文書）がそうしたリポジトリの中なら、それだけを返す。
+ * cwd がリポジトリの外なら、ファイルのツールが触るパスのリポジトリを返す。コマンドの文字列やツールの入力の
+ * リポジトリ名からは推し量らない。推し量ると、書き方の数だけ取り違える経路ができるため。
  */
-export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, home = process.env.HOME, errors = []) {
-  const cwd = input?.cwd;
-  const fromCwd = settingsRootOf(cwd, owners);
+export function resolveRepoRoots(input, owners = DEFAULT_OWNERS) {
+  const fromCwd = settingsRootOf(input?.cwd, owners);
   if (fromCwd) return [fromCwd];
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
-  const command = typeof toolInput.command === 'string' ? toolInput.command : '';
-  const candidates = [
-    toolInput.file_path,
-    toolInput.notebook_path,
-    toolInput.path,
-    ...[...command.matchAll(ANY_TARGET)].map((match) => shellPath(match, cwd, home)),
-  ];
-  const roots = [...new Set(candidates.map((candidate) => settingsRootOf(candidate, owners)).filter(Boolean))];
-  if (roots.length > 0) return roots;
+  const paths = [toolInput.file_path, toolInput.notebook_path, toolInput.path];
+  return [...new Set(paths.map((path) => settingsRootOf(path, owners)).filter(Boolean))];
+}
+
+/**
+ * cwd の直下にある、設定を持ち許可した owner の git リポジトリ。対象を決めるのには使わず、cwd がリポジトリの
+ * 外で hooks が動かなかったときに、どこへ cd すればよいかを知らせるためだけに使う（プロジェクトのスレッドは
+ * リポジトリを作業ディレクトリの直下に置く）。
+ */
+export function governedChildren(cwd, owners = DEFAULT_OWNERS) {
   if (typeof cwd !== 'string' || !isAbsolute(cwd) || !existsSync(cwd)) return [];
-  let children;
   try {
-    children = readdirSync(cwd, { withFileTypes: true });
+    return readdirSync(cwd, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => join(cwd, entry.name))
+      .filter((dir) => existsSync(join(dir, '.git')) && hasRepoSettings(dir) && isAllowedRepo(dir, owners));
   } catch {
     return [];
   }
-  let repos = children
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-    .map((entry) => join(cwd, entry.name))
-    .filter((dir) => existsSync(join(dir, '.git')) && hasRepoSettings(dir) && isAllowedRepo(dir, owners));
-  const named = namedGitHubRepo(toolInput);
-  if (named) {
-    repos = repos.filter((dir) => repoOfRemote(originUrl(dir, 'origin')) === named);
-    // 名指ししたリポジトリが cwd の直下に無いときは、対象を決められない。ほかのリポジトリで動かすと、
-    // 名指ししたリポジトリの検査の代わりに別の検査が走り、空のまま返すとゲートが動かないまま通る。
-    if (repos.length === 0 && isAllowedOwner(named.split('/')[0], owners)) {
-      errors.push(`${named} is not checked out under ${cwd}; run it from inside the repository`);
-    }
-  }
-  return repos.map((dir) => git(dir, ['rev-parse', '--show-toplevel']) ?? dir);
-}
-
-const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
-
-/**
- * ツールの入力が名指しする GitHub のリポジトリ（owner/repo を小文字で）。MCP の GitHub のツールの別名
- * （owner と repo・repository_full_name・repo_full_name）と、Bash の gh の -R・--repo・`gh api repos/<owner>/<repo>`
- * を読む。名指しが無いか食い違えば null（絞らない）。
- */
-export function namedGitHubRepo(toolInput) {
-  const names = [toolInput.repository_full_name, toolInput.repo_full_name].filter((value) => value !== undefined);
-  if (toolInput.owner !== undefined || toolInput.repo !== undefined) {
-    // 片方だけなら名指しとして読めないので、絞らない（null）に倒す。
-    names.push(typeof toolInput.owner === 'string' && typeof toolInput.repo === 'string' ? `${toolInput.owner}/${toolInput.repo}` : null);
-  }
-  if (typeof toolInput.command === 'string') {
-    for (const match of toolInput.command.matchAll(/(?:^|\s)(?:-R|--repo)(?:\s+|=)["']?([^\s"']+)/g)) {
-      names.push(match[1].split('/').slice(-2).join('/'));
-    }
-    for (const match of toolInput.command.matchAll(/\brepos\/([\w.-]+\/[\w.-]+)/g)) names.push(match[1]);
-  }
-  if (names.length === 0 || !names.every((name) => typeof name === 'string' && REPO_NAME.test(name))) return null;
-  const lower = [...new Set(names.map((name) => name.toLowerCase()))];
-  return lower.length === 1 ? lower[0] : null;
 }
 
 /** 対象のリポジトリが 1 つに決まればそれを、決まらなければ null を返す。 */
-export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.env.HOME) {
-  const roots = resolveRepoRoots(input, owners, home);
+export function resolveRepoRoot(input, owners = DEFAULT_OWNERS) {
+  const roots = resolveRepoRoots(input, owners);
   return roots.length === 1 ? roots[0] : null;
 }
 
@@ -409,3 +343,32 @@ export function untrustedReason(root) {
   return `HEAD has commits that are not on origin's branches and were fetched from elsewhere (one of ${named.join(', ')}${outside.length > 3 ? ', …' : ''})`;
 }
 
+
+const NOTICE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * 同じ知らせは同じセッションで 1 回だけ出す（1 回のツールの呼び出しで hook の数だけ同じ理由が出ないように、
+ * 理由ごとにまとめる）。記録先が無ければ毎回出す。セッションの記録は 7 日で消す。
+ */
+export function firstTimeInSession(text, input, env) {
+  const dataDir = env.CLAUDE_PLUGIN_DATA;
+  if (!dataDir || typeof input?.session_id !== 'string') return true;
+  const notices = join(dataDir, 'notices');
+  const session = createHash('sha256').update(input.session_id).digest('hex');
+  const dir = join(notices, session);
+  const marker = join(dir, createHash('sha256').update(text).digest('hex'));
+  try {
+    if (existsSync(marker)) return false;
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+      for (const entry of readdirSync(notices)) {
+        const old = join(notices, entry);
+        if (Date.now() - statSync(old).mtimeMs > NOTICE_TTL_MS) rmSync(old, { recursive: true, force: true });
+      }
+    }
+    writeFileSync(marker, '');
+  } catch {
+    // 記録できなければ毎回出す
+  }
+  return true;
+}

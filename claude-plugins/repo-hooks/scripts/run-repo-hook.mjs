@@ -5,7 +5,8 @@
 // 各 hook をこのスクリプト経由にしている。matcher・if・onFailure・timeout・async・結果のまとめ方は
 // Claude Code 自身がプラグインの hook として処理するので、ここでは次のことだけをする。
 //
-// 1. 入力からリポジトリを決める（lib.mjs の resolveRepoRoots）。
+// 1. 入力の cwd かファイルのパスからリポジトリを決める（lib.mjs の resolveRepoRoots）。決まらなければ何もしない
+//    （リポジトリの外にいることは outside-repo-notice.mjs が知らせる）。
 // 2. そのリポジトリ自身の設定が同じ hook を持つときだけ、リポジトリを CLAUDE_PROJECT_DIR にして実行する。
 // 3. stdin をそのまま渡し、stdout・stderr・終了コードをそのまま返す。
 //
@@ -15,12 +16,11 @@
 //   Claude Code に任せる（イベントごとの扱い、Stop や async で効かないことも含めて Claude Code が決める）。
 
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, truncateSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { declaresHandler, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, untrustedReason } from './lib.mjs';
+import { declaresHandler, firstTimeInSession, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, untrustedReason } from './lib.mjs';
 
 /**
  * 入力と引数から、何をするかを決める。実行はしない。
@@ -29,10 +29,9 @@ import { declaresHandler, isInside, nativeHooksActive, ownersFrom, resolveRepoRo
 export function decide({ input, matcher, onFailure, condition = '', command, env = process.env }) {
   const event = input?.hook_event_name;
   const errors = [];
-  const roots = resolveRepoRoots(input, ownersFrom(env), env.HOME, errors).filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
+  const roots = resolveRepoRoots(input, ownersFrom(env)).filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   const block = onFailure === 'block';
-  // 名指ししたリポジトリが見つからないときや、設定を読めないリポジトリがあるときは、hook を持つかどうかも
-  // 分からない。ほかに hook を持つリポジトリがあっても、対象が 1 つに決まったとは言えない。
+  // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
   if (errors.length > 0) return { skip: errors.join('; '), block };
   if (roots.length === 0) return { nothing: 'no repository declares this hook' };
   const live = roots.filter((root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env));
@@ -59,35 +58,6 @@ function log(record, env) {
   } catch {
     // 記録できなくても hook の結果は変えない
   }
-}
-
-const NOTICE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * 同じ知らせは同じセッションで 1 回だけ出す（1 回のツールの呼び出しで hook の数だけ同じ理由が出ないように、
- * 理由ごとにまとめる）。記録先が無ければ毎回出す。セッションの記録は 7 日で消す。
- */
-function firstTimeInSession(text, input, env) {
-  const dataDir = env.CLAUDE_PLUGIN_DATA;
-  if (!dataDir || typeof input?.session_id !== 'string') return true;
-  const notices = join(dataDir, 'notices');
-  const session = createHash('sha256').update(input.session_id).digest('hex');
-  const dir = join(notices, session);
-  const marker = join(dir, createHash('sha256').update(text).digest('hex'));
-  try {
-    if (existsSync(marker)) return false;
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-      for (const entry of readdirSync(notices)) {
-        const old = join(notices, entry);
-        if (Date.now() - statSync(old).mtimeMs > NOTICE_TTL_MS) rmSync(old, { recursive: true, force: true });
-      }
-    }
-    writeFileSync(marker, '');
-  } catch {
-    // 記録できなければ毎回出す
-  }
-  return true;
 }
 
 function readStdin() {

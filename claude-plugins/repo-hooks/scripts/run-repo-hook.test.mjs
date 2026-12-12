@@ -7,7 +7,8 @@ import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildPluginHooks } from './generate-hooks.mjs';
-import { declaresHandler, isAllowedRepo, namedGitHubRepo, nativeHooksActive, ownerOfRemote, readHooks, repoOfRemote, resolveRepoRoot, untrustedReason } from './lib.mjs';
+import { declaresHandler, governedChildren, isAllowedRepo, nativeHooksActive, ownerOfRemote, readHooks, repoOfRemote, resolveRepoRoot, resolveRepoRoots, untrustedReason } from './lib.mjs';
+import { noticeFor } from './outside-repo-notice.mjs';
 import { decide } from './run-repo-hook.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
@@ -29,41 +30,42 @@ function workspace({ remote = 'https://github.com/tktcorporation/sample', hooks 
 
 const command = (cmd, extra = {}) => ({ hooks: [{ type: 'command', command: cmd, ...extra }] });
 
+/** 作業ディレクトリの直下に、許可した owner の別のリポジトリを足す。 */
+function addRepo(home, name, remote = `https://github.com/tktcorporation/${name}`) {
+  const dir = join(home, name);
+  mkdirSync(join(dir, '.claude'), { recursive: true });
+  execFileSync('git', ['init', '-q', dir]);
+  execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', remote]);
+  writeFileSync(join(dir, '.claude', 'settings.json'), '{}');
+  return dir;
+}
+
 describe('resolveRepoRoot', () => {
-  test('cwd がリポジトリの外でも、直下の唯一のリポジトリを選ぶ', () => {
+  test('cwd のリポジトリを使い、cwd がリポジトリの外なら推し量らない', () => {
     const { home, repo } = workspace();
-    assert.equal(resolveRepoRoot({ cwd: home }), repo);
+    assert.equal(resolveRepoRoot({ cwd: repo }), repo);
+    const sub = join(repo, 'sub');
+    mkdirSync(sub);
+    assert.equal(resolveRepoRoot({ cwd: sub }), repo);
+    // 直下にリポジトリが 1 つでも、コマンドが行き先や名前を書いていても選ばない
+    assert.equal(resolveRepoRoot({ cwd: home }), null);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { command: `cd ${repo} && git push` } }), null);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { command: `git -C ${repo} push` } }), null);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { owner: 'tktcorporation', repo: 'sample' } }), null);
   });
-  test('ツールが触るファイルのリポジトリを優先する', () => {
+  test('cwd がリポジトリの外なら、ファイルのツールが触るパスのリポジトリを使う', () => {
     const { home, repo } = workspace();
     assert.equal(resolveRepoRoot({ cwd: '/', tool_input: { file_path: join(repo, 'new', 'file.ts') } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: '/', tool_input: { command: `cd ${repo} && ls` } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: '/', tool_input: { command: `git -C ${repo} status` } }), repo);
-    // リポジトリの外のファイルなら cwd から探す
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { notebook_path: join(repo, 'a.ipynb') } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { path: repo } }), repo);
     const outside = realpathSync(mkdtempSync(join(tmpdir(), 'repo-hooks-outside-')));
     temps.push(outside);
-    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(outside, 'note.txt') } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(outside, 'note.txt') } }), null);
   });
-  test('cd・git -C の相対パス・~・$HOME・引用符つきのパスも解決する', () => {
+  test('cwd がリポジトリの中なら、別のリポジトリのファイルを触ってもセッションのディレクトリの設定で動かす', () => {
     const { home, repo } = workspace();
-    const other = join(home, 'other');
-    mkdirSync(join(other, '.claude'), { recursive: true });
-    execFileSync('git', ['init', '-q', other]);
-    execFileSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/other']);
-    writeFileSync(join(other, '.claude', 'settings.json'), '{}');
-    const at = (command) => resolveRepoRoot({ cwd: home, tool_input: { command } }, undefined, home);
-    assert.equal(at('cd sample && gh pr create'), repo);
-    assert.equal(at('cd ~/sample && gh pr create'), repo);
-    assert.equal(at('cd $HOME/sample && ls'), repo);
-    assert.equal(at('cd "${HOME}/sample" && ls'), repo);
-    assert.equal(at("git -C 'sample' push"), repo);
-    assert.equal(at('cd $WHERE && ls'), null);
-    // git の -C の前の大域オプション、pushd、cd --
-    for (const target of [other, repo]) {
-      for (const cmd of [`git -c core.pager=cat -C ${target} push`, `git --no-pager -C ${target} log`, `git --git-dir=x -p -C ${target} log`, `pushd ${target} && git push`, `cd -- ${target} && git push`]) {
-        assert.equal(at(cmd), target, cmd);
-      }
-    }
+    const other = addRepo(home, 'other');
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(other, 'a.ts') } }), repo);
   });
   test('サブモジュールの中なら、設定を持つ親のリポジトリを使う', () => {
     const { home, repo } = workspace();
@@ -72,51 +74,8 @@ describe('resolveRepoRoot', () => {
     execFileSync('git', ['-C', lib, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init']);
     execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
     const mod = join(repo, 'mod');
-    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { command: `git -C ${mod} push` } }), repo);
     assert.equal(resolveRepoRoot({ cwd: mod, tool_input: { command: 'git push' } }), repo);
     assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(mod, 'a.ts') } }), repo);
-  });
-  test('ツールのパスや cd の先が設定の無いリポジトリなら、cwd のリポジトリの hooks を使う', () => {
-    const { home, repo } = workspace();
-    const bare = join(home, 'bare');
-    execFileSync('git', ['init', '-q', bare]);
-    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(bare, 'a.ts') } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `cd ${bare} && gh pr create` } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(bare, 'a.ts') } }), repo);
-  });
-  test('許可していないリポジトリや先頭以外の git -C を指しても、cwd のリポジトリの hooks を使う', () => {
-    const { home, repo } = workspace();
-    const foreign = join(home, 'foreign');
-    mkdirSync(join(foreign, '.claude'), { recursive: true });
-    execFileSync('git', ['init', '-q', foreign]);
-    execFileSync('git', ['-C', foreign, 'remote', 'add', 'origin', 'https://github.com/someone-else/foreign']);
-    writeFileSync(join(foreign, '.claude', 'settings.json'), '{}');
-    const other = join(home, 'other');
-    mkdirSync(join(other, '.claude'), { recursive: true });
-    execFileSync('git', ['init', '-q', other]);
-    execFileSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/other']);
-    writeFileSync(join(other, '.claude', 'settings.json'), '{}');
-    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `git -C ${foreign} log -1 >/dev/null; git push` } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `cd ${foreign}; cd ${repo}; git push` } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(foreign, 'a.ts') } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `ls; git -C ${other} status; git push` } }), repo);
-    // 先頭の git -C で別の許可したリポジトリを指しても、cwd のリポジトリの hooks を使う
-    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `git -C ${other} push` } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `cd ${other} && git push` } }), repo);
-  });
-  test('先頭の環境変数・ラッパー・括弧を読み飛ばし、cwd で決まらなければコマンドの途中の行き先も見る', () => {
-    const { home, repo } = workspace();
-    const other = join(home, 'other');
-    mkdirSync(join(other, '.claude'), { recursive: true });
-    execFileSync('git', ['init', '-q', other]);
-    execFileSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/other']);
-    writeFileSync(join(other, '.claude', 'settings.json'), '{}');
-    const at = (command) => resolveRepoRoot({ cwd: home, tool_input: { command } }, undefined, home);
-    assert.equal(at(`FOO=1 git -C ${repo} push`), repo);
-    assert.equal(at(`timeout 60 git -C ${repo} push`), repo);
-    assert.equal(at(`(cd ${repo} && gh pr create)`), repo);
-    assert.equal(at(`ls && cd ${other} && git push`), other);
-    assert.equal(at('ls'), null);
   });
   test('設定を持つサードパーティのサブモジュールの中なら、親のリポジトリを使う', () => {
     const { home, repo } = workspace();
@@ -128,31 +87,41 @@ describe('resolveRepoRoot', () => {
     execFileSync('git', ['-C', lib, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init']);
     execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
     execFileSync('git', ['-C', join(repo, 'mod'), 'remote', 'set-url', 'origin', 'https://github.com/someone-else/lib']);
-    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(repo, 'mod', 'a.ts') } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: join(repo, 'mod') }), repo);
   });
-  test('設定が settings.local.json だけでも見つける', () => {
+  test('設定が settings.local.json だけでも見つけ、許可していない owner や設定の無いリポジトリは使わない', () => {
     const { home, repo } = workspace();
     rmSync(join(repo, '.claude', 'settings.json'));
     writeFileSync(join(repo, '.claude', 'settings.local.json'), '{}');
-    assert.equal(resolveRepoRoot({ cwd: home }), repo);
+    assert.equal(resolveRepoRoot({ cwd: repo }), repo);
+    const foreign = addRepo(home, 'foreign', 'https://github.com/someone-else/foreign');
+    assert.equal(resolveRepoRoot({ cwd: foreign }), null);
+    const bare = join(home, 'bare');
+    execFileSync('git', ['init', '-q', bare]);
+    assert.equal(resolveRepoRoot({ cwd: bare }), null);
   });
-  test('候補が 2 つ以上なら決めない', () => {
-    const { home } = workspace();
-    const other = join(home, 'other');
-    mkdirSync(join(other, '.claude'), { recursive: true });
-    execFileSync('git', ['init', '-q', other]);
-    execFileSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/other']);
-    writeFileSync(join(other, '.claude', 'settings.json'), '{}');
-    assert.equal(resolveRepoRoot({ cwd: home }), null);
-  });
-  test('cwd から探すときは、許可した owner のリポジトリだけを候補にする', () => {
+  test('ファイルのパスが 2 つのリポジトリにまたがれば決めない', () => {
     const { home, repo } = workspace();
-    const foreign = join(home, 'foreign');
-    mkdirSync(join(foreign, '.claude'), { recursive: true });
-    execFileSync('git', ['init', '-q', foreign]);
-    execFileSync('git', ['-C', foreign, 'remote', 'add', 'origin', 'https://github.com/someone-else/foreign']);
-    writeFileSync(join(foreign, '.claude', 'settings.json'), '{}');
-    assert.equal(resolveRepoRoot({ cwd: home }), repo);
+    const other = addRepo(home, 'other');
+    assert.equal(resolveRepoRoots({ cwd: home, tool_input: { file_path: join(repo, 'a'), path: other } }).length, 2);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(repo, 'a'), path: other } }), null);
+  });
+});
+
+describe('outside-repo-notice', () => {
+  test('cwd がリポジトリの外で git・gh や GitHub のツールを使うときだけ、直下のリポジトリへの cd を知らせる', () => {
+    const { home, repo } = workspace();
+    addRepo(home, 'foreign', 'https://github.com/someone-else/foreign');
+    assert.deepEqual(governedChildren(home), [repo]);
+    const bash = (cwd, cmd) => noticeFor({ tool_name: 'Bash', cwd, tool_input: { command: cmd } }, {});
+    assert.match(bash(home, 'git push'), new RegExp(`cd ${repo}`));
+    assert.match(bash(home, `cd ${repo} && gh pr create`), /outside the repositories/);
+    assert.equal(bash(home, 'ls -la'), null);
+    assert.equal(bash(home, 'legit-tool run'), null);
+    assert.equal(bash(repo, 'git push'), null);
+    assert.match(noticeFor({ tool_name: 'mcp__github__create_pull_request', cwd: home, tool_input: {} }, {}), /cd /);
+    // 直下に hooks を持つリポジトリが無い場所では知らせない
+    assert.equal(bash('/', 'git status'), null);
   });
 });
 
@@ -355,20 +324,6 @@ describe('declaresHandler', () => {
   });
 });
 
-describe('namedGitHubRepo', () => {
-  test('MCP の別名と gh の -R・--repo・repos/ を読み、食い違えば null', () => {
-    assert.equal(namedGitHubRepo({ owner: 'Tkt', repo: 'A' }), 'tkt/a');
-    assert.equal(namedGitHubRepo({ repo_full_name: 'tkt/a', repository_full_name: 'tkt/a' }), 'tkt/a');
-    assert.equal(namedGitHubRepo({ owner: 'tkt', repo: 'a', repo_full_name: 'tkt/b' }), null);
-    assert.equal(namedGitHubRepo({ owner: 'tkt' }), null);
-    assert.equal(namedGitHubRepo({ command: 'gh pr create -R github.com/tkt/a --head x' }), 'tkt/a');
-    assert.equal(namedGitHubRepo({ command: 'gh pr view --repo=tkt/a 3' }), 'tkt/a');
-    assert.equal(namedGitHubRepo({ command: 'gh api repos/tkt/a/pulls' }), 'tkt/a');
-    assert.equal(namedGitHubRepo({ command: 'gh api repos/tkt/a/pulls -R tkt/b' }), null);
-    assert.equal(namedGitHubRepo({ command: 'ls' }), null);
-  });
-});
-
 describe('declaresHandler（条件と止め方）', () => {
   test('matcher の省略・空文字・"*" は同じものとして比べる', () => {
     const { repo } = workspace({ hooks: { Stop: [{ matcher: '*', ...command('stop') }] } });
@@ -386,78 +341,53 @@ describe('decide', () => {
   const env = { CLAUDE_PROJECT_DIR: '/nonexistent' };
   const stopInput = (cwd) => ({ hook_event_name: 'Stop', cwd });
 
-  test('hook を持つ唯一のリポジトリで動かし、cwd がリポジトリの外ならリポジトリの最上位で動かす', () => {
-    const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
-    assert.deepEqual(decide({ input: stopInput(home), matcher: '', onFailure: '', command: 'x', env }), { run: { root: repo, cwd: repo } });
+  test('cwd のリポジトリで動かし、ファイルのパスで決めたときはリポジトリの最上位で動かす', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('x')], PreToolUse: [{ matcher: 'Write', ...command('w') }] } });
+    assert.deepEqual(decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'x', env }), { run: { root: repo, cwd: repo } });
     const sub = join(repo, 'sub');
     mkdirSync(sub);
     assert.deepEqual(decide({ input: stopInput(sub), matcher: '', onFailure: '', command: 'x', env }), { run: { root: repo, cwd: sub } });
+    const write = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(repo, 'a') } };
+    assert.deepEqual(decide({ input: write, matcher: 'Write', onFailure: '', command: 'w', env }), { run: { root: repo, cwd: repo } });
+  });
+  test('cwd がリポジトリの外なら、onFailure:block の hook でも何もしない（知らせるのは outside-repo-notice）', () => {
+    const { home } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('gate', { onFailure: 'block' }) }] } });
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'cd sample && git push' } };
+    assert.ok(decide({ input, matcher: 'Bash', onFailure: 'block', command: 'gate', env }).nothing);
   });
   test('リポジトリがその hook を持たなければ何もしない（配布が遅れているリポジトリ）', () => {
-    const { home } = workspace({ hooks: { Stop: [command('old')] } });
-    assert.ok(decide({ input: stopInput(home), matcher: '', onFailure: 'block', command: 'new', env }).nothing);
+    const { repo } = workspace({ hooks: { Stop: [command('old')] } });
+    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'new', env }).nothing);
   });
   test('Claude Code が同じリポジトリの hook を自分で動かしているなら何もしない', () => {
     const { repo } = workspace({ hooks: { Stop: [command('x')] } });
     assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'x', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
   });
-  test('hook を持つリポジトリを 2 つ以上触る呼び出しは動かさず、onFailure:block の hook なら止める', () => {
-    const hooks = { PreToolUse: [{ matcher: 'Bash', ...command('gate', { onFailure: 'block' }) }] };
+  test('ファイルのパスが hook を持つリポジトリ 2 つにまたがれば動かさず、onFailure:block の hook なら止める', () => {
+    const hooks = { PreToolUse: [{ matcher: 'Grep', ...command('gate', { onFailure: 'block' }) }] };
     const { home, repo } = workspace({ hooks });
-    const { repo: other } = workspace({ hooks, home, name: 'other' });
-    const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: `cd ${repo} && cd ${other}` } };
-    const blocked = decide({ input, matcher: 'Bash', onFailure: 'block', command: 'gate', env });
+    const { repo: other } = workspace({ hooks, home, name: 'other', remote: 'https://github.com/tktcorporation/other' });
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Grep', cwd: home, tool_input: { file_path: join(repo, 'a'), path: other } };
+    const blocked = decide({ input, matcher: 'Grep', onFailure: 'block', command: 'gate', env });
     assert.equal(blocked.block, true);
-    assert.match(blocked.skip, /could not tell which repository .*(other.*sample|sample.*other)/);
-    // 片方だけが hook を持つなら、そちらで動かす
-    writeFileSync(join(other, '.claude', 'settings.json'), JSON.stringify({ hooks: {} }));
-    assert.deepEqual(decide({ input, matcher: 'Bash', onFailure: 'block', command: 'gate', env }).run?.root, repo);
-  });
-  test('cwd の直下に同じ hook を持つリポジトリが 2 つ以上あり決まらないときは動かさず、名指しの GitHub リポジトリがあれば絞る', () => {
-    const hooks = { PreToolUse: [{ matcher: 'mcp__github__create_pull_request', ...command('gate', { onFailure: 'block' }) }] };
-    const { home, repo } = workspace({ hooks });
-    workspace({ hooks, home, name: 'other', remote: 'https://github.com/tktcorporation/other' });
-    const input = (tool_input) => ({ hook_event_name: 'PreToolUse', tool_name: 'mcp__github__create_pull_request', cwd: home, tool_input });
-    const args = { matcher: 'mcp__github__create_pull_request', onFailure: 'block', command: 'gate', env };
-    const undecided = decide({ ...args, input: input({}) });
-    assert.equal(undecided.block, true);
-    assert.match(undecided.skip, /could not tell which repository/);
-    assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'sample' }) }).run?.root, repo);
-    assert.equal(decide({ ...args, input: input({ repository_full_name: 'TKTcorporation/Sample' }) }).run?.root, repo);
-    // 許可した owner のリポジトリを名指しして、cwd の直下に無ければ対象を決められない（ほかのリポジトリでは動かさない）
-    const missing = decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'not-cloned' }) });
-    assert.equal(missing.block, true);
-    assert.match(missing.skip, /not checked out/);
-    // 許可していない owner のリポジトリを名指しする呼び出しは、どのリポジトリの hook も動かさない
-    assert.ok(decide({ ...args, input: input({ owner: 'someone', repo: 'x' }) }).nothing);
-    // 名指しが食い違えば絞らない
-    assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'sample', repo_full_name: 'tktcorporation/other' }) }).block, true);
-  });
-  test('設定を読めない候補があれば、ほかの候補が hook を持っていても対象が決まらないものとして扱う', () => {
-    const hooks = { Stop: [command('x', { onFailure: 'block' })] };
-    const { home } = workspace({ hooks });
-    const { repo: broken } = workspace({ hooks, home, name: 'broken', remote: 'https://github.com/tktcorporation/broken' });
-    writeFileSync(join(broken, '.claude', 'settings.json'), '{ broken');
-    const skipped = decide({ input: { hook_event_name: 'Stop', cwd: home }, matcher: '', onFailure: 'block', command: 'x', env });
-    assert.equal(skipped.block, true);
-    assert.match(skipped.skip, /could not read/);
+    assert.match(blocked.skip, /could not tell which repository/);
   });
   test('信用しないリポジトリでは動かさず、onFailure:block の hook なら止める', () => {
-    const { home, repo } = workspace({ hooks: { Stop: [command('x', { onFailure: 'block' })] } });
+    const { repo } = workspace({ hooks: { Stop: [command('x', { onFailure: 'block' })] } });
     commit(repo, 'base');
     gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
-    const skipped = decide({ input: stopInput(home), matcher: '', onFailure: 'block', command: 'x', env });
+    const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'x', env });
     assert.equal(skipped.block, true);
     assert.match(skipped.skip, /refs\/pull\/3\/head/);
   });
   test('許可していない owner のリポジトリでは何もしない', () => {
-    const { home } = workspace({ remote: 'https://github.com/someone-else/sample', hooks: { Stop: [command('x')] } });
-    assert.ok(decide({ input: stopInput(home), matcher: '', onFailure: 'block', command: 'x', env }).nothing);
+    const { repo } = workspace({ remote: 'https://github.com/someone-else/sample', hooks: { Stop: [command('x')] } });
+    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'x', env }).nothing);
   });
   test('設定を読めないリポジトリは、hook を持つか分からないので動かせなかったものとして扱う', () => {
-    const { home, repo } = workspace();
+    const { repo } = workspace();
     writeFileSync(join(repo, '.claude', 'settings.json'), '{ broken');
-    const skipped = decide({ input: stopInput(home), matcher: '', onFailure: 'block', command: 'x', env });
+    const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'x', env });
     assert.equal(skipped.block, true);
     assert.match(skipped.skip, /could not read/);
   });
@@ -470,9 +400,11 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
   test('stdout・stderr・終了コードをそのまま返し、リポジトリを CLAUDE_PROJECT_DIR にして入力をそのまま渡す', () => {
     const cmd = `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const i=JSON.parse(s);process.stdout.write([process.env.CLAUDE_PROJECT_DIR,process.cwd(),i.cwd,i.tool_input.command].join("|"));process.stderr.write("err");process.exit(2)})'`;
     const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command(cmd) }] } });
-    const result = run(['Bash', '', '', cmd], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
+    const sub = join(repo, 'sub');
+    mkdirSync(sub);
+    const result = run(['Bash', '', '', cmd], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: sub, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
     assert.equal(result.status, 2);
-    assert.equal(result.stdout, [repo, repo, home, 'ls'].join('|'));
+    assert.equal(result.stdout, [repo, sub, sub, 'ls'].join('|'));
     assert.equal(result.stderr, 'err');
   });
   test('Bash 以外では、子が受け取る入力の cwd を実行する作業ディレクトリにそろえる', () => {
@@ -484,14 +416,14 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
   test('$CLAUDE_PROJECT_DIR はリポジトリとして sh が展開する', () => {
     const cmd = 'printf %s "$CLAUDE_PROJECT_DIR"/.claude';
     const { home, repo } = workspace({ hooks: { Stop: [command(cmd)] } });
-    assert.equal(run(['', '', '', cmd], { hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home }).stdout, `${repo}/.claude`);
+    assert.equal(run(['', '', '', cmd], { hook_event_name: 'Stop', cwd: repo }, { CLAUDE_PROJECT_DIR: home }).stdout, `${repo}/.claude`);
   });
   test('動かせなかった hook は、onFailure:block なら失敗（exit 1）として返し、ほかは同じセッションで 1 回だけ知らせる', () => {
     const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('x', { onFailure: 'block' }) }], Stop: [command('x')] } });
     commit(repo, 'base');
     gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
-    const input = { hook_event_name: 'Stop', cwd: home, session_id: 's1' };
-    const blocked = run(['Bash', 'block', '', 'x'], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
+    const input = { hook_event_name: 'Stop', cwd: repo, session_id: 's1' };
+    const blocked = run(['Bash', 'block', '', 'x'], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: repo, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
     assert.equal(blocked.status, 1);
     assert.match(blocked.stderr, /repo hook did not run \(x\)/);
     const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
@@ -528,7 +460,7 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     const cmd = 'sleep 30 & echo $! > child.pid; wait';
     const { home, repo } = workspace({ hooks: { Stop: [command(cmd)] } });
     const child = spawn('node', [script, '', '', '', cmd], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'ignore', 'ignore'] });
-    child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: home }));
+    child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: repo }));
     const pidFile = join(repo, 'child.pid');
     for (let i = 0; i < 50 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
     const pid = Number(readFileSync(pidFile, 'utf8'));
@@ -540,11 +472,11 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     assert.ok(state === 'gone' || state === 'Z', `child state ${state}`);
   });
   test('symlink 越しに起動しても動く', () => {
-    const { home } = workspace({ hooks: { Stop: [command('exit 2')] } });
+    const { home, repo } = workspace({ hooks: { Stop: [command('exit 2')] } });
     const link = join(home, 'linked-plugin');
     symlinkSync(scripts, link);
     const result = spawnSync('node', [join(link, 'run-repo-hook.mjs'), '', '', '', 'exit 2'], {
-      input: JSON.stringify({ hook_event_name: 'Stop', cwd: home }),
+      input: JSON.stringify({ hook_event_name: 'Stop', cwd: repo }),
       env: { ...process.env, CLAUDE_PROJECT_DIR: home },
       encoding: 'utf8',
     });
