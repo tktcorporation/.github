@@ -51,5 +51,4 @@ async function main() {
   writeHookOutput({ hookEventName: 'PreToolUse', additionalContext: text, systemMessage });
 }
 
-
 if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main().catch(handleCrashes(0, { quiet: true }));

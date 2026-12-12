@@ -13,8 +13,8 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 プラグインの hooks はクラウドのセッションでも動くので、配る hooks と同じものをプラグインの hooks として持たせる。
 
 - `hooks/hooks.json` は、このリポジトリの `.claude/settings.json` の hooks から `scripts/generate-hooks.mjs` が生成する。手で編集しない。
-  イベント・matcher・`if`・`onFailure`・`timeout`・`async`・`asyncRewake`・`statusMessage` はそのまま写し、command だけを
-  `node ${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs <matcher> <onFailure> <if> <元の command>` に置き換える。
+  イベント・matcher・`if`・`onFailure`・`timeout`・`async`・`asyncRewake`・`statusMessage` はそのまま写し、command を `node` に、
+  args を `[${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs, <matcher>, <onFailure>, <if>, <元の command>]` に置き換える。
   matcher の判定、結果のまとめ方、`onFailure: "block"` の扱いは、Claude Code 自身がプラグインの hook として処理する。
   ほかに、Bash と、配布元が PreToolUse で見る MCP のツールの matcher（`mcp__` を含み Bash に当たらないもの）へ `scripts/outside-repo-notice.mjs` を足す（下の「対象のリポジトリ」）。
 - `scripts/run-repo-hook.mjs` は、入力から対象のリポジトリを決め、**そのリポジトリ自身の設定が同じイベント・matcher・command・
@@ -78,6 +78,7 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   対象の最上位にする（bun や lint は作業ディレクトリとその上の設定を読むため）。
 - `onFailure: "block"` でない hook は、git がリポジトリを読めないときや、設定がその hook を持たないときは何もしない。
   hooks は検査の早期の知らせで、守るべき規則の最終的な強制は git の pre-push と CI の必須チェックで行う。
+- サブモジュールの親は 10 段までたどる。それより深い親のリポジトリの hook は対象にならない。
 - ラッパーが SIGKILL で止められると、子とその下のプロセスは止められずに残る。
 - hook 1 つごとに node のプロセスが 1 つ起動し、対象のリポジトリを判定し直す。その時間は写した `timeout` の中に入る。
 - `cwd` がリポジトリの外のときの `Stop` などは、どのリポジトリの hook も動かさない。

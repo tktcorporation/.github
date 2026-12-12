@@ -102,7 +102,12 @@ export function unreadableRepoPaths(input) {
     const start = existingDirectory(path);
     for (let current of new Set([start, start && realpathOrNull(start)])) {
       while (current) {
-        if (existsSync(join(current, '.git')) && git(current, ['rev-parse', '--git-dir']) === null) unreadable.add(current);
+        // 対象は --show-toplevel で決めるので、同じ問いで確かめる。core.bare や core.worktree で作業ツリーが別の場所を
+        // 指すと --git-dir は通っても対象から外れ、止める hook が黙って通ってしまう。
+        if (existsSync(join(current, '.git'))) {
+          const top = git(current, ['rev-parse', '--show-toplevel']);
+          if (top === null || realpathOrNull(top) !== realpathOrNull(current)) unreadable.add(current);
+        }
         const parent = dirname(current);
         current = parent === current ? null : parent;
       }
@@ -214,10 +219,17 @@ export function readHooks(root, errors = []) {
   for (const name of ['settings.json', 'settings.local.json']) {
     const file = join(root, '.claude', name);
     if (!existsSync(file)) continue;
+    let text;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch (error) {
+      errors.push(say`repo-hooks could not read ${file}, so none of its hooks ran: ${error?.code ?? 'read failed'}`);
+      continue;
+    }
     let settings;
     try {
-      settings = JSON.parse(readFileSync(file, 'utf8'));
-    } catch (error) {
+      settings = JSON.parse(text);
+    } catch {
       // JSON.parse のメッセージはファイルの中身を引用するので載せない（チェックアウト中のブランチの文字がそのまま Claude へ届く）。
       errors.push(say`repo-hooks could not read ${file}, so none of its hooks ran: it is not valid JSON`);
       continue;

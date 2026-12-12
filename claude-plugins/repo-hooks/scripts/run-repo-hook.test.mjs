@@ -484,6 +484,24 @@ describe('decide', () => {
     assert.equal(unreadable.block, true);
     assert.match(str(unreadable.skip), /git could not read the repository/);
   });
+  test('親の作業ツリーが別の場所を指す（core.bare）と、止める hook は通さない', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const lib = join(home, 'lib');
+    execFileSync('git', ['init', '-q', lib]);
+    commit(lib, 'init');
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
+    execFileSync('git', ['-C', repo, 'config', 'core.bare', 'true']);
+    const result = decide({ input: stopInput(join(repo, 'mod')), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.equal(result.block, true);
+    assert.match(str(result.skip), /git could not read the repository/);
+  });
+  test('設定ファイルを読めないときは、読めなかった理由を知らせる', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    rmSync(join(repo, '.claude', 'settings.json'));
+    mkdirSync(join(repo, '.claude', 'settings.json'));
+    const result = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.match(str(result.skip), /EISDIR/);
+  });
   test('cwd が .git の中でも、そのリポジトリの hook を動かす', () => {
     const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
     for (const cwd of [join(repo, '.git'), join(repo, '.git', 'refs')]) {
@@ -569,12 +587,14 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
   test('子が終われば、後ろに残ったプロセスがあってもすぐ終わる', async () => {
     // 孫プロセスが stdout を握ったまま残る。ラッパーが stdout の close を待つ作りだと 10 秒かかる。
     const cmd = 'sleep 10 & echo ready';
-    const { home } = workspace({ hooks: { Stop: [command(cmd)] } });
+    const { home, repo } = workspace({ hooks: { Stop: [command(cmd)] } });
     const child = spawn('node', [script, '', '', '', cmd], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'pipe', 'ignore'] });
-    child.stdout.resume();
-    child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: home }));
+    let stdout = '';
+    child.stdout.on('data', (chunk) => (stdout += chunk));
+    child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: repo }));
     const started = Date.now();
     assert.equal(await new Promise((r) => child.on('exit', r)), 0);
+    assert.match(stdout, /ready/);
     assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
   });
   test('SIGTERM で止められたら、子のプロセスグループも止める', async () => {

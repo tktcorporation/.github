@@ -160,6 +160,5 @@ async function main() {
   child.on('exit', (code) => process.exit(code ?? 1));
 }
 
-
 // symlink 越しに起動されても main を動かす。
 if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main().catch(handleCrashes(1));
