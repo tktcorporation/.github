@@ -11,7 +11,7 @@ const MAX_VALUE_LENGTH = 120;
  * 文字、コードの区切りになるバッククォート。
  * 引用（quote）と cd の例（cdCommand）が同じ集合を使う。
  */
-const UNSAFE = /[`\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Pi}\p{Pf}\uff02\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2800]/gu;
+const UNSAFE = /[`\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Pi}\p{Pf}\uff02\u02b9-\u02bb\u02dd\u02ee\u05f3\u05f4\u2032-\u2037\u3003\u301d-\u301f\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2800]/gu;
 
 /** 1 文字を \uXXXX で書く。BMP の外の文字はサロゲートの対で書く。 */
 const escapeChar = (char) =>

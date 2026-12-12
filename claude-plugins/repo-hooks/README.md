@@ -49,7 +49,7 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   スクリプトはチェックアウト中の作業ツリーのものなので、フォークからの PR のブランチのスクリプトを誰の確認も無く動かさないよう、
   origin のブランチに無いコミットのうち、ほかから取り込んだものが HEAD にあれば動かさない。
   - origin のブランチとは、origin と同じ GitHub リポジトリを指すリモートの名前の下の `refs/remotes/<リモート>/*` と、`FETCH_HEAD` のうち
-    そのリポジトリのブランチ・タグの行。それ以外の `refs/remotes/*`・`refs/pull/*`、`refs/heads/` 以外から写した ref、origin と別のリポジトリを指すリモートの
+    そのリポジトリのブランチ・タグの行。それ以外の `refs/remotes/*`・`refs/pull/*`、`refs/heads/` 以外から写した ref（origin のタグを写す refspec も、タグは手元で作れるので信頼の材料にしない）、origin と別のリポジトリを指すリモートの
     fetch の refspec が写す先の ref（`refs/fork/*` など名前空間によらない）、`refs/pull/*` や別のリポジトリを追うブランチ（今いるブランチに限らない）に載るコミットは
     信頼しない。途中のマージ・cherry-pick・revert・rebase が取り込もうとしているコミット（`MERGE_HEAD` など）も HEAD のものとして確かめる。
     手元で作って未 push のコミットは動かす。

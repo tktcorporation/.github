@@ -112,6 +112,10 @@ describe('message.mjs', () => {
     assert.equal(cdCommand('/w/a\u3164b'), null);
     // 引用が閉じたように見せる引用符と、半角の空白以外の空白に見える文字も逃がす
     assert.equal(String(say`${'a\u201db\uff02c\u3000d\u2800e f'}`), '"a\\u201db\\uff02c\\u3000d\\u2800e f"');
+    // 句読点の分類に入らない、二重引用符に似た文字も逃がす
+    for (const char of ['\u2033', '\u02ba', '\u05f4', '\u3003', '\u301e', '\u02ee', '\u2036', '\u02dd']) {
+      assert.equal(String(say`${`a${char}b`}`), `"a\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}b"`, char);
+    }
     // 表示される文字はそのまま
     assert.equal(String(say`${'日本語 é 😀'}`), '"日本語 é 😀"');
   });

@@ -105,7 +105,12 @@ export function unreadableRepoPaths(input) {
     if (typeof path !== 'string' || !isAbsolute(path)) return false;
     const dir = existingDirectory(path);
     // .git の中やベアリポジトリは、作業ツリーが無いので最上位を答えないが、git は読めている。
-    if (!dir || git(dir, ['rev-parse', '--git-dir']) !== null) return false;
+    if (!dir) return false;
+    if (git(dir, ['rev-parse', '--git-dir']) !== null) {
+      // サブモジュールは親の設定が壊れていても読めるので、親へたどれなかったのが親を読めないためでないかを確かめる。
+      const top = toplevelOf(path);
+      return top !== null && unreadableAbove(top);
+    }
     let current = dir;
     while (current) {
       if (existsSync(join(current, '.git'))) return toplevelOf(path) === null;
@@ -114,6 +119,17 @@ export function unreadableRepoPaths(input) {
     }
     return false;
   });
+}
+
+/** top より上で最初に見つかる .git のリポジトリを、git が読めないか。 */
+function unreadableAbove(top) {
+  let current = dirname(top);
+  while (current) {
+    if (existsSync(join(current, '.git'))) return git(current, ['rev-parse', '--show-toplevel']) === null;
+    const parent = dirname(current);
+    current = parent === current ? null : parent;
+  }
+  return false;
 }
 
 /**
@@ -383,8 +399,8 @@ function untrustedReasonOrThrow(root) {
       .filter(Boolean)
       .map(([, source, destination]) => ({
         pattern: refPattern(destination),
-        // origin のブランチとタグ（FETCH_HEAD の origin のタグの行と同じ扱い）。
-        trusted: names.includes(name) && (source.startsWith('refs/heads/') || source.startsWith('refs/tags/')),
+        // origin のブランチだけ。タグは手元でも同じ名前空間に作れるので、写す refspec があっても信頼の材料にしない。
+        trusted: names.includes(name) && source.startsWith('refs/heads/'),
       })),
   );
   // refs/remotes と refs/pull に加えて、信頼できない写し方が写す先の ref は名前空間によらず見る（+refs/heads/*:refs/fork/* など）。

@@ -413,16 +413,17 @@ describe('untrustedReason', () => {
     assert.equal(fetched.split(forked.slice(0, 12)).length - 1, 1);
     assert.doesNotMatch(fetched, new RegExp(unrelated.slice(0, 12)));
   });
-  test('origin のタグを写す refspec と、FETCH_HEAD の origin のタグの行は信用する', () => {
+  test('タグは手元で作れるので信頼の材料にせず、FETCH_HEAD の origin のタグの行は信用する', () => {
     const { repo } = workspace();
     const base = commit(repo, 'base');
     gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
     gitIn(repo, 'config', '--add', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
     gitIn(repo, 'config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*');
-    const local = commit(repo, 'local work');
-    gitIn(repo, 'tag', 'v2', local);
-    assert.equal(str(untrustedReason(repo)), null);
-    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${local}\t\ttag 'v2' of https://github.com/tktcorporation/sample\n`);
+    const tagged = commit(repo, 'tagged');
+    gitIn(repo, 'tag', 'v2', tagged);
+    gitIn(repo, 'update-ref', 'refs/remotes/fork/x', tagged);
+    assert.match(str(untrustedReason(repo)), /refs\/remotes\/fork\/x/);
+    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${tagged}\t\ttag 'v2' of https://github.com/tktcorporation/sample\n`);
     assert.equal(str(untrustedReason(repo)), null);
   });
   test('origin と同じリポジトリを指す別名のリモートと、FETCH_HEAD の origin のブランチは信用する', () => {
@@ -645,6 +646,11 @@ describe('decide', () => {
     assert.match(str(skipped.skip), /refs\/pull\/4\/head/);
     gitIn(mod, 'config', '--unset', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`);
     assert.deepEqual(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd: mod } });
+    // 親の設定が壊れて git が読めないと、サブモジュールからは親が見えないが、止める hook は通さない
+    writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}[broken\n`);
+    const unreadable = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.equal(unreadable.block, true);
+    assert.match(str(unreadable.skip), /git could not read the repository/);
   });
   test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
     const { repo } = workspace();
