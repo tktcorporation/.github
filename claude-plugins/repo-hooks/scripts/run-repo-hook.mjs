@@ -21,7 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, statSync, truncateSync } from 'n
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { declaresHandler, firstTimeInSession, nativeHooksActive, ownersFrom, realpathOrNull, resolveTarget } from './lib.mjs';
+import { declaresHandler, firstTimeInSession, nativeHooksActive, ownersFrom, realpathOrNull, REPOSITORY_OVERRIDES, resolveTarget } from './lib.mjs';
 import { handleCrashes, list, say, writeError, writeHookOutput } from './message.mjs';
 
 /**
@@ -35,10 +35,10 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   if (nativeHooksActive(env.CLAUDE_PROJECT_DIR, env)) return { nothing: 'Claude Code runs the folder hooks in this session' };
   const owners = ownersFrom(env);
   const block = onFailure === 'block';
-  // hook を動かすかは、Claude Code や VS Code の Workspace Trust と同じくフォルダ単位で決める（許可した owner のリポジトリ）。
+  // hook を動かすかはフォルダ単位で決める（設定を持ち、origin が許可した owner のリポジトリ）。
   const target = resolveTarget(input, owners);
   // git が読めないと対象を決められない（黙って通るか、別のリポジトリで動いてしまうため、ほかのパスへは移らない）。
-  if (target.unreadable) return { skip: say`git could not read the repository at ${target.unreadable}`, block };
+  if (target.unreadable) return { skip: say`${target.cause} at ${target.unreadable}`, block };
   const live = target.roots;
   const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
@@ -99,6 +99,8 @@ function childEnv(root, env) {
   // プラグイン自身の場所はリポジトリの hook に渡さない。
   delete next.CLAUDE_PLUGIN_ROOT;
   delete next.CLAUDE_PLUGIN_DATA;
+  // 対象を決めたときと同じく、子の git もパスのリポジトリを読むようにする。
+  for (const name of REPOSITORY_OVERRIDES) delete next[name];
   return next;
 }
 

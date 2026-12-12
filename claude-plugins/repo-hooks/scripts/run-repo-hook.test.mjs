@@ -325,6 +325,10 @@ describe('declaresHandler（条件と止め方）', () => {
     assert.equal(declaresHandler(repo, 'PreToolUse', 'Bash', 'gate', [], { if: 'Bash(git push *)', onFailure: 'block' }), false);
     assert.equal(declaresHandler(repo, 'PreToolUse', 'Bash', 'gate', [], { if: 'Bash(git push *)' }), true);
   });
+  test('timeout や async が違っても同じ hook として扱う（配布元の値で動く）', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('stop', { timeout: 5, async: true })] } });
+    assert.equal(declaresHandler(repo, 'Stop', '', 'stop'), true);
+  });
 });
 
 describe('firstTimeInSession', () => {
@@ -442,11 +446,28 @@ describe('decide', () => {
       delete process.env.GIT_DIR;
     }
   });
+  test('git が無いとき、対象になりうるリポジトリでだけ動かせなかったことを知らせる', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const outside = join(home, 'outside');
+    mkdirSync(outside);
+    const path = process.env.PATH;
+    process.env.PATH = '/nonexistent';
+    try {
+      assert.ok(decide({ input: stopInput(outside), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
+      const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env });
+      assert.equal(skipped.block, false);
+      assert.match(str(skipped.skip), /git is not available/);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
   test('.git が指す先の消えた worktree は外ではなく読めないものとして扱い、止める hook は通さない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
     const wt = join(home, 'wt');
     commit(repo, 'init');
     gitIn(repo, 'worktree', 'add', '-q', wt);
+    mkdirSync(join(wt, '.claude'), { recursive: true });
+    writeFileSync(join(wt, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } }));
     rmSync(join(repo, '.git', 'worktrees'), { recursive: true, force: true });
     const skipped = decide({ input: stopInput(wt), matcher: '', onFailure: 'block', command: 'gate', env });
     assert.equal(skipped.block, true);
@@ -461,9 +482,13 @@ describe('decide', () => {
     const mod = join(repo, 'mod');
     gitIn(mod, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/lib');
     assert.ok(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
-    // サブモジュールの設定を git が開けないと、止める hook は通さない
+    // サブモジュールの設定を git が開けないとき、設定を持たないサブモジュールは対象にならないので何もしない
     const config = join(repo, '.git', 'modules', 'mod', 'config');
     writeFileSync(config, `${readFileSync(config, 'utf8')}[broken\n`);
+    assert.ok(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
+    // 設定を持つサブモジュールなら、止める hook は通さない
+    mkdirSync(join(mod, '.claude'), { recursive: true });
+    writeFileSync(join(mod, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } }));
     const unreadable = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env });
     assert.equal(unreadable.block, true);
     assert.match(str(unreadable.skip), /git could not read the repository/);
@@ -546,13 +571,14 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     assert.equal(result.stdout, [repo, sub, sub, 'ls'].join('|'));
     assert.equal(result.stderr, 'err');
   });
-  test('リポジトリの hook にはプラグイン自身の場所を渡さない', () => {
-    const cmd = `node -e 'process.stdout.write(JSON.stringify([process.env.CLAUDE_PROJECT_DIR, process.env.CLAUDE_PLUGIN_ROOT ?? null, process.env.CLAUDE_PLUGIN_DATA ?? null]))'`;
+  test('リポジトリの hook にはプラグイン自身の場所も、GIT_DIR などの上書きも渡さない', () => {
+    const cmd = `node -e 'process.stdout.write(JSON.stringify([process.env.CLAUDE_PROJECT_DIR, process.env.CLAUDE_PLUGIN_ROOT ?? null, process.env.CLAUDE_PLUGIN_DATA ?? null, process.env.GIT_DIR ?? null]))'`;
     const { repo } = workspace({ hooks: { Stop: [command(cmd)] } });
     const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
     temps.push(data);
-    const result = run(['', '', '', cmd], { hook_event_name: 'Stop', cwd: repo }, { CLAUDE_PROJECT_DIR: '/nonexistent', CLAUDE_PLUGIN_ROOT: scripts, CLAUDE_PLUGIN_DATA: data });
-    assert.deepEqual(JSON.parse(result.stdout), [repo, null, null]);
+    const env = { CLAUDE_PROJECT_DIR: '/nonexistent', CLAUDE_PLUGIN_ROOT: scripts, CLAUDE_PLUGIN_DATA: data, GIT_DIR: join(data, 'other.git') };
+    const result = run(['', '', '', cmd], { hook_event_name: 'Stop', cwd: repo }, env);
+    assert.deepEqual(JSON.parse(result.stdout), [repo, null, null, null]);
   });
   test('ファイルのパスでリポジトリを決めたときは、子が受け取る入力の cwd を実行する作業ディレクトリにそろえる', () => {
     const cmd = `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).cwd))'`;
