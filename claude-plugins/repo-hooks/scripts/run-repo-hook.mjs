@@ -5,7 +5,7 @@
 // 各 hook をこのスクリプト経由にしている。matcher・if・onFailure・timeout・async・結果のまとめ方は
 // Claude Code 自身がプラグインの hook として処理するので、ここでは次のことだけをする。
 //
-// 1. 入力の cwd かファイルのパスからリポジトリを決める（lib.mjs の resolveRepoRoots）。対象が無ければ何もしない
+// 1. 入力の cwd かファイルのパスからリポジトリを決める（lib.mjs の resolveTarget）。対象が無ければ何もしない
 //    （リポジトリの外にいることは outside-repo-notice.mjs が知らせる）。hook を持つリポジトリ 2 つにまたがるときは、
 //    動かせなかったものとして扱う。
 // 2. そのリポジトリ自身の設定が同じ hook を持つときだけ、リポジトリを CLAUDE_PROJECT_DIR にして実行する。
@@ -21,16 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, statSync, truncateSync } from 'n
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  chainOf,
-  declaresHandler,
-  firstTimeInSession,
-  nativeHooksActive,
-  ownersFrom,
-  realpathOrNull,
-  resolveRepoRoots,
-  unreadableRepoPaths,
-} from './lib.mjs';
+import { declaresHandler, firstTimeInSession, nativeHooksActive, ownersFrom, realpathOrNull, resolveTarget } from './lib.mjs';
 import { handleCrashes, list, say, writeError, writeHookOutput } from './message.mjs';
 
 /**
@@ -45,12 +36,13 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   const owners = ownersFrom(env);
   const block = onFailure === 'block';
   // hook を動かすかは、Claude Code や VS Code の Workspace Trust と同じくフォルダ単位で決める（許可した owner のリポジトリ）。
-  // git が読めないと対象を決められず、黙って通るか別のリポジトリで動いてしまう。止める hook は対象を決める前に 1 回だけ確かめる。
-  if (block) {
-    const [unreadable] = unreadableRepoPaths(input);
-    if (unreadable) return { skip: say`git could not read the repository at ${unreadable}`, block };
+  const target = resolveTarget(input, owners);
+  // git が読めないと対象を決められない。止める hook は動かせなかったものとして返し、ほかは何もしない。
+  if (target.unreadable) {
+    const reason = say`git could not read the repository at ${target.unreadable}`;
+    return block ? { skip: reason, block } : { nothing: reason };
   }
-  const live = resolveRepoRoots(input, owners);
+  const live = target.roots;
   const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
   if (errors.length > 0) return { skip: list(errors, '; '), block };
@@ -60,9 +52,9 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
     return { skip: say`could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
   }
   const [root] = roots;
-  // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd のサブモジュールの並びに root があるときだけ cwd で動かし
-  // （root の履歴がサブモジュールのコミットを固定する）、それ以外（root の中に置いただけの別のクローンなど）は root の最上位で動かす。
-  const cwd = typeof input?.cwd === 'string' && chainOf(input.cwd).includes(root) ? input.cwd : root;
+  // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd で対象を決めたときは cwd で、ファイルのパスで決めたときは
+  // 対象の最上位で動かす。
+  const cwd = target.fromCwd ? input.cwd : root;
   return { run: { root, cwd } };
 }
 

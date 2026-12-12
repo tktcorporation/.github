@@ -83,27 +83,15 @@ describe('resolveRepoRoots', () => {
     const other = addRepo(home, 'other');
     assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(other, 'a.ts') } }), repo);
   });
-  test('サブモジュールの中なら、設定を持つ親のリポジトリを使う', () => {
+  test('サブモジュールの中では、そのサブモジュールの作業ツリーだけを見る（親へはたどらない）', () => {
     const { home, repo } = workspace();
     const lib = join(home, 'lib');
     execFileSync('git', ['init', '-q', lib]);
     execFileSync('git', ['-C', lib, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init']);
     execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
     const mod = join(repo, 'mod');
-    assert.equal(resolveRepoRoot({ cwd: mod, tool_input: { command: 'git push' } }), repo);
-    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(mod, 'a.ts') } }), repo);
-  });
-  test('設定を持つサードパーティのサブモジュールの中なら、親のリポジトリを使う', () => {
-    const { home, repo } = workspace();
-    const lib = join(home, 'lib');
-    execFileSync('git', ['init', '-q', lib]);
-    mkdirSync(join(lib, '.claude'));
-    writeFileSync(join(lib, '.claude', 'settings.json'), '{}');
-    execFileSync('git', ['-C', lib, 'add', '.']);
-    execFileSync('git', ['-C', lib, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init']);
-    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
-    execFileSync('git', ['-C', join(repo, 'mod'), 'remote', 'set-url', 'origin', 'https://github.com/someone-else/lib']);
-    assert.equal(resolveRepoRoot({ cwd: join(repo, 'mod') }), repo);
+    assert.equal(resolveRepoRoot({ cwd: mod, tool_input: { command: 'git push' } }), null);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(mod, 'a.ts') } }), null);
   });
   test('設定が settings.local.json だけでも見つけ、許可していない owner や設定の無いリポジトリは使わない', () => {
     const { home, repo } = workspace();
@@ -410,16 +398,15 @@ describe('decide', () => {
     const skipped = decide({ input, matcher: 'Write', onFailure: 'block', command: 'gate', env });
     assert.equal(skipped.block, true);
     assert.match(str(skipped.skip), /git could not read the repository/);
-    // .git の中のパスは、読めないものとして扱わず、そのリポジトリのものとして扱う
-    const inside = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(other, '.git', 'config') } };
-    assert.deepEqual(decide({ input: inside, matcher: 'Write', onFailure: 'block', command: 'gate', env }), { run: { root: other, cwd: other } });
+    // 止めない hook は、別のリポジトリへ移らずに何もしない
+    assert.ok(decide({ input, matcher: 'Write', onFailure: '', command: 'gate', env }).nothing);
     writeFileSync(join(other, '.git', 'config'), '[broken\n');
     // cwd がリポジトリの外でも、ファイルのパスのリポジトリを git が読めなければ止める
     const viaPath = decide({ input: { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(other, 'a.txt') } }, matcher: 'Write', onFailure: 'block', command: 'gate', env });
     assert.equal(viaPath.block, true);
     assert.match(str(viaPath.skip), /git could not read the repository/);
   });
-  test('設定の無いサブモジュールの中では親の hook をサブモジュールで動かし、親を git が読めなければ止める hook は通さない', () => {
+  test('サブモジュールの中では親の hook を動かさず、git が読めなければ止める hook は通さない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
     const lib = join(home, 'lib');
     execFileSync('git', ['init', '-q', lib]);
@@ -427,9 +414,10 @@ describe('decide', () => {
     execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
     const mod = join(repo, 'mod');
     gitIn(mod, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/lib');
-    assert.deepEqual(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd: mod } });
-    // 親の設定が壊れて git が読めないと、サブモジュールからは親が見えないが、止める hook は通さない
-    writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}[broken\n`);
+    assert.ok(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
+    // サブモジュールの設定を git が開けないと、止める hook は通さない
+    const config = join(repo, '.git', 'modules', 'mod', 'config');
+    writeFileSync(config, `${readFileSync(config, 'utf8')}[broken\n`);
     const unreadable = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env });
     assert.equal(unreadable.block, true);
     assert.match(str(unreadable.skip), /git could not read the repository/);
@@ -446,8 +434,8 @@ describe('decide', () => {
     writeFileSync(join(other, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate')] } }));
     assert.ok(decide({ input: stopInput(other), matcher: '', onFailure: '', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
     // フォルダの設定を読まないセッションなら中継する
-    const relayed = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' } });
-    assert.deepEqual(relayed, { run: { root: repo, cwd: mod } });
+    const relayed = decide({ input: stopInput(other), matcher: '', onFailure: '', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' } });
+    assert.deepEqual(relayed, { run: { root: other, cwd: other } });
   });
   test('root の中に置いただけの別のクローン（サブモジュールでない）が cwd なら、root の最上位で動かす', () => {
     const { repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command('w') }] } });
@@ -458,49 +446,12 @@ describe('decide', () => {
     const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: clone, tool_input: { file_path: join(repo, 'a.txt') } };
     assert.deepEqual(decide({ input, matcher: 'Write', onFailure: '', command: 'w', env }), { run: { root: repo, cwd: repo } });
   });
-  test('入れ子のサブモジュールの中でも、いちばん上の親を git が読めなければ止める hook は通さない', () => {
+  test('symlink 越しの cwd でも、git が示すリポジトリで動かす', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
-    const inner = join(home, 'inner');
-    execFileSync('git', ['init', '-q', inner]);
-    commit(inner, 'init');
-    const middle = join(home, 'middle');
-    execFileSync('git', ['init', '-q', middle]);
-    commit(middle, 'init');
-    execFileSync('git', ['-C', middle, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'in']);
-    gitIn(middle, 'commit', '-qm', 'add inner');
-    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', middle, 'mid']);
-    execFileSync('git', ['-C', join(repo, 'mid'), '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init']);
-    const deep = join(repo, 'mid', 'in');
-    assert.deepEqual(decide({ input: stopInput(deep), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd: deep } });
-    writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}[broken\n`);
-    const unreadable = decide({ input: stopInput(deep), matcher: '', onFailure: 'block', command: 'gate', env });
-    assert.equal(unreadable.block, true);
-    assert.match(str(unreadable.skip), /git could not read the repository/);
-  });
-  test('symlink 越しにサブモジュールへ入っていても、実パスの親を git が読めなければ止める hook は通さない', () => {
-    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
-    const lib = join(home, 'lib');
-    execFileSync('git', ['init', '-q', lib]);
-    commit(lib, 'init');
-    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
+    mkdirSync(join(repo, 'src'));
     const link = join(home, 'link');
-    symlinkSync(join(repo, 'mod'), link);
-    assert.deepEqual(decide({ input: stopInput(link), matcher: '', onFailure: 'block', command: 'gate', env }).run?.root, repo);
-    writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}[broken\n`);
-    const unreadable = decide({ input: stopInput(link), matcher: '', onFailure: 'block', command: 'gate', env });
-    assert.equal(unreadable.block, true);
-    assert.match(str(unreadable.skip), /git could not read the repository/);
-  });
-  test('親の作業ツリーが別の場所を指す（core.bare）と、止める hook は通さない', () => {
-    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
-    const lib = join(home, 'lib');
-    execFileSync('git', ['init', '-q', lib]);
-    commit(lib, 'init');
-    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
-    execFileSync('git', ['-C', repo, 'config', 'core.bare', 'true']);
-    const result = decide({ input: stopInput(join(repo, 'mod')), matcher: '', onFailure: 'block', command: 'gate', env });
-    assert.equal(result.block, true);
-    assert.match(str(result.skip), /git could not read the repository/);
+    symlinkSync(join(repo, 'src'), link);
+    assert.deepEqual(decide({ input: stopInput(link), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd: link } });
   });
   test('設定ファイルを読めないときは、読めなかった理由を知らせる', () => {
     const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
@@ -509,11 +460,13 @@ describe('decide', () => {
     const result = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env });
     assert.match(str(result.skip), /EISDIR/);
   });
-  test('cwd が .git の中でも、そのリポジトリの hook を動かす', () => {
-    const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+  test('.git の中は作業ツリーの外として扱い、何もしない', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })], PreToolUse: [{ matcher: 'Write', ...command('gate', { onFailure: 'block' }) }] } });
     for (const cwd of [join(repo, '.git'), join(repo, '.git', 'refs')]) {
-      assert.deepEqual(decide({ input: stopInput(cwd), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd } });
+      assert.ok(decide({ input: stopInput(cwd), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
     }
+    const write = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(repo, '.git', 'config') } };
+    assert.ok(decide({ input: write, matcher: 'Write', onFailure: 'block', command: 'gate', env }).nothing);
   });
   test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
     const { repo } = workspace();

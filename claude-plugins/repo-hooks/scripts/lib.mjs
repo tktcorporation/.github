@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { say } from './message.mjs';
 
@@ -36,86 +36,57 @@ function existingDirectory(path) {
 }
 
 /**
- * パスを含む作業ツリーの最上位。.git の中（ワークツリーやサブモジュールの git ディレクトリを含む）は、git が作業ツリーの外と
- * 答えるので、最初の .git の手前のディレクトリの作業ツリーとして扱う。そこで git や gh を使っても hook を外れないため。
+ * パスがどのリポジトリの作業ツリーにあるかを git に尋ねる。たどり方（祖先・symlink・サブモジュール・.git の中）は
+ * git 自身に任せ、こちらでは解釈しない。
+ * 返り値は { root }（作業ツリーの中）、{ outside }（リポジトリの外か、.git の中・bare など作業ツリーでない場所）、
+ * { unreadable }（git がリポジトリを読めなかった。git が無い、safe.directory で拒まれる、設定が壊れているなど）。
  */
-function toplevelOf(path) {
-  if (typeof path !== 'string' || !isAbsolute(path)) return null;
-  // `..` を先に畳む。字面のまま .git を探したり祖先をたどったりすると、`a/.git/../../b/x` が a に当たる。
-  const normalized = resolve(path);
-  const parts = normalized.split(sep);
-  const inGitDir = parts.indexOf('.git');
-  const dir = existingDirectory(inGitDir > 0 ? parts.slice(0, inGitDir).join(sep) || sep : normalized);
-  return dir ? git(dir, ['rev-parse', '--show-toplevel']) : null;
-}
-
-/** 最上位から、サブモジュールの親へたどったリポジトリの並び（近い順）。 */
-function repoChainFrom(toplevel) {
-  const chain = [];
-  for (let current = toplevel; current && chain.length < 10; current = git(current, ['rev-parse', '--show-superproject-working-tree'])) {
-    chain.push(current);
-  }
-  return chain;
-}
-
-/** パスの作業ツリーから、サブモジュールの親へたどったリポジトリの並び（パスに近い順）。 */
-export function chainOf(path) {
-  const top = toplevelOf(path);
-  return top ? repoChainFrom(top) : [];
+export function locate(path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return { outside: true };
+  const dir = existingDirectory(resolve(path));
+  if (!dir) return { outside: true };
+  // 「リポジトリの外」は git の決まった文で見分ける（LC_ALL=C で英語に固定する）。それ以外の失敗は読めなかったものとする。
+  const inside = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+  if (inside.status !== 0) return /not a git repository/.test(inside.stderr ?? '') ? { outside: true } : { unreadable: dir };
+  if (inside.stdout.trim() !== 'true') return { outside: true };
+  const root = git(dir, ['rev-parse', '--show-toplevel']);
+  return root ? { root } : { unreadable: dir };
 }
 
 function hasRepoSettings(root) {
   return ['settings.json', 'settings.local.json'].some((name) => existsSync(join(root, '.claude', name)));
 }
 
-/**
- * cwd のリポジトリの並びから pick で選ぶ。選べなければ、ファイルのツールが触るパスのリポジトリの並びから選ぶ。
- * 入力の cwd は Claude が cd した後のディレクトリ（hooks の文書）。コマンドの文字列やツールの入力のリポジトリ名からは
- * 推し量らない。推し量ると、書き方の数だけ取り違える経路ができるため。
- */
-function rootsFrom(input, pick) {
-  const fromCwd = pick(chainOf(input?.cwd));
-  if (fromCwd.length > 0) return fromCwd;
-  const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
-  return [...new Set([toolInput.file_path, toolInput.notebook_path, toolInput.path].flatMap((path) => pick(chainOf(path))))];
+function eligible(root, owners) {
+  return hasRepoSettings(root) && isAllowedRepo(root, owners);
 }
 
 /**
- * イベントの対象のリポジトリの最上位ディレクトリの一覧。どれも設定を持つ許可した owner の git リポジトリで、
- * サブモジュールからは親へたどる（設定を持つサードパーティのサブモジュールは飛ばし、その親の hooks を使う）。
+ * イベントの対象のリポジトリ。入力の cwd（Claude が cd した後のディレクトリ。hooks の文書）があるリポジトリを使い、
+ * そこが対象にならないとき（リポジトリの外、設定が無い、許可していない owner）だけ、ファイルのツールが触るパスの
+ * リポジトリを使う。どちらも、そのパスを含む作業ツリー 1 つだけを見る（サブモジュールの親やほかのクローンは探さない）。
+ * コマンドの文字列やツールの入力のリポジトリ名からは推し量らない。
+ * 返り値は { roots, unreadable, fromCwd }。unreadable は git が読めなかったディレクトリで、あれば対象は決めない
+ * （黙って通るか、別のリポジトリで動いてしまうため）。
  */
-export function resolveRepoRoots(input, owners = DEFAULT_OWNERS) {
-  return rootsFrom(input, (chain) => chain.filter((root) => hasRepoSettings(root) && isAllowedRepo(root, owners)).slice(0, 1));
-}
-
-/**
- * resolveRepoRoots が見る cwd とファイルのパスについて、そのディレクトリから上へたどって .git を持つディレクトリを
- * すべて git で開き、開けなかったもの（git が無い、safe.directory で拒まれる、設定が壊れているなど）を返す。
- * 止める hook はこれが 1 つでもあれば、どの経路で対象を決めるかによらず動かせなかったものとして扱う。
- * 対象を決める処理（サブモジュールから親へ・cwd からファイルのパスへ）は、git が読めないと黙って別の結論になるため、
- * その処理ごとではなくここで 1 回確かめる。
- */
-export function unreadableRepoPaths(input) {
+export function resolveTarget(input, owners = DEFAULT_OWNERS) {
+  const here = locate(input?.cwd);
+  if (here.unreadable) return { roots: [], unreadable: here.unreadable, fromCwd: true };
+  if (here.root && eligible(here.root, owners)) return { roots: [here.root], unreadable: null, fromCwd: true };
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
-  const unreadable = new Set();
-  for (const path of [input?.cwd, toolInput.file_path, toolInput.notebook_path, toolInput.path]) {
-    if (typeof path !== 'string' || !isAbsolute(path)) continue;
-    // symlink 越しのパスは、字面の祖先と実パスの祖先が違う（サブモジュールの親が実パスの側にだけある）ので、両方をたどる。
-    const start = existingDirectory(resolve(path));
-    for (let current of new Set([start, start && realpathOrNull(start)])) {
-      while (current) {
-        // 対象は --show-toplevel で決めるので、同じ問いで確かめる。core.bare や core.worktree で作業ツリーが別の場所を
-        // 指すと --git-dir は通っても対象から外れ、止める hook が黙って通ってしまう。
-        if (existsSync(join(current, '.git'))) {
-          const top = git(current, ['rev-parse', '--show-toplevel']);
-          if (top === null || realpathOrNull(top) !== realpathOrNull(current)) unreadable.add(current);
-        }
-        const parent = dirname(current);
-        current = parent === current ? null : parent;
-      }
-    }
+  const roots = new Set();
+  for (const path of [toolInput.file_path, toolInput.notebook_path, toolInput.path]) {
+    if (typeof path !== 'string') continue;
+    const found = locate(path);
+    if (found.unreadable) return { roots: [], unreadable: found.unreadable, fromCwd: false };
+    if (found.root && eligible(found.root, owners)) roots.add(found.root);
   }
-  return [...unreadable];
+  return { roots: [...roots], unreadable: null, fromCwd: false };
+}
+
+/** 対象のリポジトリの最上位ディレクトリの一覧（resolveTarget の roots）。 */
+export function resolveRepoRoots(input, owners = DEFAULT_OWNERS) {
+  return resolveTarget(input, owners).roots;
 }
 
 /**
