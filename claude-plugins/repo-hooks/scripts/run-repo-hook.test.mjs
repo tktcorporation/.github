@@ -319,6 +319,40 @@ describe('untrustedReason', () => {
     gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
     assert.equal(str(untrustedReason(repo)), null);
   });
+  test('途中のマージが取り込むフォークのコミットも見る', () => {
+    const { repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
+    gitIn(repo, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(repo, 'from-fork.txt'), 'x');
+    gitIn(repo, 'add', 'from-fork.txt');
+    const forked = commit(repo, 'from a fork');
+    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', forked);
+    gitIn(repo, 'checkout', '-q', branch);
+    gitIn(repo, 'branch', '-q', '-D', 'side');
+    gitIn(repo, 'merge', '--no-commit', '--no-ff', '-q', 'refs/remotes/fork/feature');
+    assert.equal(gitIn(repo, 'rev-parse', 'HEAD'), base);
+    assert.match(str(untrustedReason(repo)), /refs\/remotes\/fork\/feature/);
+    gitIn(repo, 'merge', '--abort');
+    assert.equal(str(untrustedReason(repo)), null);
+  });
+  test('知らせには HEAD のコミットを実際に含む取り込み元を挙げる', () => {
+    const { repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
+    gitIn(repo, 'checkout', '-q', '-b', 'other');
+    const unrelated = commit(repo, 'unrelated fork work');
+    gitIn(repo, 'checkout', '-q', branch);
+    gitIn(repo, 'branch', '-q', '-D', 'other');
+    for (const name of ['a', 'b', 'c', 'd']) gitIn(repo, 'update-ref', `refs/remotes/fork/${name}`, unrelated);
+    const forked = commit(repo, 'from a fork');
+    gitIn(repo, 'update-ref', 'refs/remotes/fork/z', forked);
+    const reason = str(untrustedReason(repo));
+    assert.match(reason, /refs\/remotes\/fork\/z/);
+    assert.doesNotMatch(reason, /fork\/a/);
+  });
   test('origin と同じリポジトリを指す別名のリモートと、FETCH_HEAD の origin のブランチは信用する', () => {
     const { repo } = workspace();
     const base = commit(repo, 'base');

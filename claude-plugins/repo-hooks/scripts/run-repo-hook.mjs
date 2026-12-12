@@ -49,7 +49,8 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
     return { skip: say`could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
   }
   const [root] = roots;
-  const reason = untrustedReason(root);
+  // 止める hook は設定を読む前に確かめ済み。
+  const reason = block ? null : untrustedReason(root);
   if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
   const cwd = typeof input?.cwd === 'string' && isInside(input.cwd, root) ? input.cwd : root;
   return { run: { root, cwd } };
