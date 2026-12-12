@@ -86,6 +86,10 @@ describe('isClaudeArgv', () => {
     expect(isClaudeArgv(['/usr/local/bin/claude', '--model', 'sonnet'])).toBe(true);
     expect(isClaudeArgv(['node', '/usr/local/bin/claude', '--resume', 'x'])).toBe(true);
     expect(isClaudeArgv(['/opt/homebrew/bin/node', '/opt/claude-code', '--print'])).toBe(true);
+    expect(
+      isClaudeArgv(['/home/u/.local/share/pnpm/global/5/.pnpm/@anthropic-ai+claude-code@2.1.0/node_modules/@anthropic-ai/claude-code/bin/claude.exe']),
+    ).toBe(true);
+    expect(isClaudeArgv(['/opt/other/bin/claude.exe'])).toBe(false);
     expect(isClaudeArgv(['/Users/a/Library/Application Support/Claude/claude-code/2.1.0/claude', '-p'])).toBe(
       true,
     );

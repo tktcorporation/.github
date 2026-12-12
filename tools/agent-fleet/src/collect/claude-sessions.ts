@@ -59,9 +59,13 @@ const CLAUDE_PROGRAMS = new Set(['claude', 'claude-code']);
 const SCRIPT_RUNNERS = new Set(['node', 'bun', 'deno']);
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
-/** ネイティブ版は `.../claude/versions/<版>` を実行ファイルとして起動する。 */
+/**
+ * ネイティブ版は `.../claude/versions/<版>` を実行ファイルとして起動する。npm パッケージの bin は `bin/claude.exe` で、
+ * pnpm の global shim はそれを子プロセスとして起動するので、パッケージ内の `claude.exe` も Claude とする。
+ */
 function isClaudeExecutable(path: string): boolean {
   if (CLAUDE_PROGRAMS.has(baseName(path))) return true;
+  if (path.endsWith('/@anthropic-ai/claude-code/bin/claude.exe')) return true;
   return path.includes('/claude/versions/') && /^\d+(?:\.\d+)*$/u.test(baseName(path));
 }
 

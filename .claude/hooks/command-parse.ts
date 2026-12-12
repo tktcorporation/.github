@@ -629,11 +629,19 @@ const WORKTREE_DESTINATION = /^\.claude\/worktrees\/[A-Za-z0-9_-][A-Za-z0-9._-]*
  * git の引数解析も bash の展開も真似しない。書かれた綴りがそのまま git に渡ると言える形だけを許し、
  * それ以外（オプションの前置き・束・詰め書き、`--`、glob・brace・引用・エスケープ・行継続、動的な語、
  * 作成先の `..`・末尾の `/`）はすべて false にして、呼び出し側で止める。誤って止めた書き方は平易な形に直せば通る。
+ * `script` は Bash に渡したスクリプト全体。
  * 許す形: `[正式なフラグ | -b/-B <値> | --reason <値> | --reason=<値>]... .claude/worktrees/<name> [<commit-ish>]`
  */
-export function isPlainWorktreeAdd(args: readonly ShellWord[], commandSource: string): boolean {
+export function isPlainWorktreeAdd(
+  args: readonly ShellWord[],
+  commandSource: string,
+  script: string,
+): boolean {
   // 印字できる ASCII とタブだけを許す（\ は行継続とエスケープ、改行や CR・VT・FF はパーサーと bash で語の区切りが食い違う）
   if (!/^[\x20-\x5b\x5d-\x7e\t]*$/u.test(commandSource)) return false;
+  // パーサーは CR・VT・FF の後ろの `#` 以降をコメントとして command の外に置くが、bash では同じ語の続きになる。
+  // 字面の検査がコメントに逃げないよう、スクリプト全体も改行を除いて同じ文字だけに限る
+  if (!/^[\x20-\x5b\x5d-\x7e\t\n]*$/u.test(script)) return false;
   const plain = (word: ShellWord | undefined) =>
     word !== undefined && word.kind === 'literal' && PLAIN_WORD.test(word.source);
   const positionals: ShellWord[] = [];

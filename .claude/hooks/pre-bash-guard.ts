@@ -327,7 +327,7 @@ for (const entry of commands) {
   if (!entry.direct || entry.name !== 'git') continue;
   const target = gitTarget(entry);
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
-  if (!isPlainWorktreeAdd(target.args.slice(1), entry.source))
+  if (!isPlainWorktreeAdd(target.args.slice(1), entry.source, command))
     block(
       'worktreeは.claude/worktrees/<name> に作成してください。1行・引用符やワイルドカードなし・オプションは正式な綴りで書いてください（例: git worktree add -b <branch> .claude/worktrees/<name> [<commit>]）。',
     );

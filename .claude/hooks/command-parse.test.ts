@@ -27,7 +27,7 @@ function plainWorktreeAdd(source: string): boolean {
   if (result.kind !== 'parsed') return false;
   const command = result.commands.find((entry) => entry.name === 'git');
   if (!command) throw new Error(`no git command: ${source}`);
-  return isPlainWorktreeAdd(gitTarget(command).args.slice(1), command.source);
+  return isPlainWorktreeAdd(gitTarget(command).args.slice(1), command.source, source);
 }
 
 describe('isPlainWorktreeAdd', () => {
@@ -64,8 +64,14 @@ describe('isPlainWorktreeAdd', () => {
     );
     expect(plainWorktreeAdd('git worktree add -b x .claude/worktrees/x\\\n/../../../outside')).toBe(false);
     expect(plainWorktreeAdd('git worktree add -b $B .claude/worktrees/y')).toBe(false);
-    for (const separator of ['\r', '\v', '\f'])
+    for (const separator of ['\r', '\v', '\f']) {
       expect(plainWorktreeAdd(`git worktree add .claude/worktrees/x${separator}/../../../../evil`)).toBe(false);
+      // パーサーは `#` 以降をコメントにするが、bash では `x<CR>#/../..` が 1 語になる
+      expect(plainWorktreeAdd(`git worktree add .claude/worktrees/x${separator}#/../../../../evil`)).toBe(false);
+    }
+    expect(plainWorktreeAdd('git worktree add .claude/worktrees/x # 作業用')).toBe(false);
+    expect(plainWorktreeAdd('echo a\\ b\ngit worktree add .claude/worktrees/x')).toBe(false);
+    expect(plainWorktreeAdd('cd /repo\ngit worktree add -b t .claude/worktrees/t')).toBe(true);
     expect(plainWorktreeAdd('git worktree add -b {x,--reason} .claude/worktrees/y ../e')).toBe(false);
     expect(plainWorktreeAdd('git worktree add ".claude/worktrees/a"')).toBe(false);
     expect(plainWorktreeAdd('git worktree add ~/w')).toBe(false);
