@@ -24,7 +24,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   gitTarget,
-  isPlainWorktreeAdd,
+  worktreeAddDestination,
   parseCommands,
   wordValue,
   type ShellWord,
@@ -34,6 +34,7 @@ import { dirtyFiles } from './foreign-changes.ts';
 import { isRecord, ownershipFingerprint, projectDirectory, readEditedFiles } from './hook-utils.ts';
 import { prCreateInvocation } from './pr-create-command.ts';
 import { bashPrCreateDenyReason } from './pr-review-gate.ts';
+import { recordWorktreeBaseline } from './worktree-placement.ts';
 
 const text = await Bun.stdin.text();
 let input: { session_id?: string; cwd?: string; tool_input?: { command?: string } };
@@ -43,6 +44,8 @@ try {
   process.exit(0);
 }
 const command = input?.tool_input?.command ?? '';
+// worktree の置き場所は実行後に git の状態で確かめる（post-bash-guard）。その比較の基準をセッションの最初に記録する
+await recordWorktreeBaseline(input).catch(() => undefined);
 // 関数宣言にしているのは、never を返すことを呼び出し側の型の絞り込みに効かせるため
 function block(message: string): never {
   console.error(`BLOCKED: ${message}`);
@@ -327,10 +330,10 @@ for (const entry of commands) {
   if (!entry.direct || entry.name !== 'git') continue;
   const target = gitTarget(entry);
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
-  if (!isPlainWorktreeAdd(target.args.slice(1), entry.source, command))
-    block(
-      'worktreeは.claude/worktrees/<name> に作成してください。引用符・ワイルドカード・バックスラッシュ・ASCII 以外の文字を使わず、オプションは正式な綴りで書いてください（スクリプトのどこにも CR・VT・FF を入れない）（例: git worktree add -b <branch> .claude/worktrees/<name> [<commit>]）。',
-    );
+  // 字面で作成先が外と分かるときだけ先に止める。読めない書き方は通し、実行後に post-bash-guard が git の状態で確かめる
+  const destination = worktreeAddDestination(target.args.slice(1));
+  if (destination !== undefined && !destination.replace(/^\.\//u, '').startsWith('.claude/worktrees/'))
+    block('worktreeは.claude/worktrees/<name> に作成してください（例: git worktree add -b <branch> .claude/worktrees/<name>）。');
 }
 const REVERT_SUBCOMMANDS = new Set([
   'restore',

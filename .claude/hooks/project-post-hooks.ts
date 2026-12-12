@@ -15,8 +15,8 @@ import { Glob } from 'bun';
 import { join } from 'node:path';
 import { projectDirectory } from './hook-utils.ts';
 
-export async function runProjectPostHooks(directory: string): Promise<void> {
-  const text = await Bun.stdin.text();
+export async function runProjectPostHooks(directory: string, stdinText?: string): Promise<void> {
+  const text = stdinText ?? (await Bun.stdin.text());
   const root = await projectDirectory();
   const notes: string[] = [];
   // `.claude/` 配下を辿るため dot: true が必要（Bun 1.2 系の Glob は既定で dotdir をスキップする）

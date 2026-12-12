@@ -597,74 +597,25 @@ export function gitTarget(command: SimpleCommand): GitTarget {
   };
 }
 
-const WORKTREE_ADD_FLAGS = new Set([
-  '-f',
-  '--force',
-  '-d',
-  '--detach',
-  '--checkout',
-  '--no-checkout',
-  '--lock',
-  '--orphan',
-  '-q',
-  '--quiet',
-  '--track',
-  '--no-track',
-  '--guess-remote',
-  '--no-guess-remote',
-  '--relative-paths',
-  '--no-relative-paths',
-]);
-
-/** シェルの展開（glob・brace・tilde・変数・引用・エスケープ）がどれも起きない綴り。書かれた文字列がそのまま git に渡る。 */
-const PLAIN_WORD = /^[A-Za-z0-9._/@+=:-]+$/u;
-/** 中で展開が起きないシングルクォート文字列（`--reason` の値だけに許す）。 */
-const SINGLE_QUOTED = /^'[^'\n]*'$/u;
-/** 作成先の正規形。`..`・`//`・末尾の `/`・入れ子を含まない。 */
-const WORKTREE_DESTINATION = /^\.claude\/worktrees\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/u;
-
 /**
- * `git worktree add` の引数（`add` より後ろ）が、作成先を `.claude/worktrees/<name>` にする平易な形かを判定する。
- *
- * git の引数解析も bash の展開も真似しない。書かれた綴りがそのまま git に渡ると言える形だけを許し、
- * それ以外（オプションの前置き・束・詰め書き、`--`、glob・brace・引用・エスケープ・行継続、動的な語、
- * 作成先の `..`・末尾の `/`）はすべて false にして、呼び出し側で止める。誤って止めた書き方は平易な形に直せば通る。
- * `script` は Bash に渡したスクリプト全体。
- * 許す形: `[正式なフラグ | -b/-B <値> | --reason <値> | --reason=<値>]... .claude/worktrees/<name> [<commit-ish>]`
+ * `git worktree add` の引数（`add` より後ろ）から作成先（最初の位置引数）を読む。
+ * 値を取るのは `-b`・`-B`・`--reason` だけで、ほかのオプションは値を取らない（git 2.43 の builtin/worktree.c）。
+ * 動的な語などで読めないときは undefined を返す。これは案内のための読み取りで、置き場所の保証は
+ * 実行後に git の状態で確かめる（worktree-placement.ts）。
  */
-export function isPlainWorktreeAdd(
-  args: readonly ShellWord[],
-  commandSource: string,
-  script: string,
-): boolean {
-  // 印字できる ASCII とタブだけを許す（\ は行継続とエスケープ、改行や CR・VT・FF はパーサーと bash で語の区切りが食い違う）
-  if (!/^[\x20-\x5b\x5d-\x7e\t]*$/u.test(commandSource)) return false;
-  // パーサーは CR・VT・FF を空白として扱い、その後ろの `#` 以降をコメントとして command の外に置くが、
-  // bash ではどれも語の一部になる。字面の検査がコメントに逃げないよう、スクリプト全体でこの 3 文字を止める
-  if (/[\r\v\f]/u.test(script)) return false;
-  const plain = (word: ShellWord | undefined) =>
-    word !== undefined && word.kind === 'literal' && PLAIN_WORD.test(word.source);
-  const positionals: ShellWord[] = [];
+export function worktreeAddDestination(args: readonly ShellWord[]): string | undefined {
   for (let index = 0; index < args.length; index++) {
-    const word = args[index];
-    if (word === undefined) return false;
-    if (!plain(word)) return false;
-    const value = (word as { value: string }).value;
-    if (WORKTREE_ADD_FLAGS.has(value) || value.startsWith('--reason=')) continue;
-    if (value === '-b' || value === '-B') {
-      if (!plain(args[++index])) return false;
+    const value = wordValue(args[index]);
+    if (value === undefined) return undefined;
+    if (value === '--' || value === '--end-of-options') return wordValue(args[index + 1]);
+    if (value === '-b' || value === '-B' || value === '--reason') {
+      index++;
       continue;
     }
-    if (value === '--reason') {
-      const reason = args[++index];
-      if (!plain(reason) && !(reason?.kind === 'literal' && SINGLE_QUOTED.test(reason.source))) return false;
-      continue;
-    }
-    if (value.startsWith('-')) return false;
-    positionals.push(word);
+    if (value.startsWith('-')) continue;
+    return value;
   }
-  if (positionals.length < 1 || positionals.length > 2) return false;
-  return WORKTREE_DESTINATION.test(positionals[0]?.source ?? '');
+  return undefined;
 }
 
 function dynamicWord(reason: string): ShellWord {
