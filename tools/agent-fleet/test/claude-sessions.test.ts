@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   collectClaudeSessions,
+  isClaudeCommand,
   isClaudeProcess,
   isClaudeSessionActive,
   isProcessAlive,
@@ -74,6 +75,20 @@ describe('isProcessAlive', () => {
   });
   test('ありえない pid は死んでいる', () => {
     expect(isProcessAlive(2 ** 22 - 1)).toBe(false);
+  });
+});
+
+describe('isClaudeCommand', () => {
+  test('引数付きの Claude CLI もセッションとして扱う', () => {
+    expect(isClaudeCommand('claude')).toBe(true);
+    expect(isClaudeCommand('claude --resume abc')).toBe(true);
+    expect(isClaudeCommand('/usr/local/bin/claude --model sonnet')).toBe(true);
+    expect(isClaudeCommand('node /opt/claude-code --print')).toBe(true);
+  });
+
+  test('名前に claude を含むだけのコマンドは扱わない', () => {
+    expect(isClaudeCommand('vim claude.txt')).toBe(false);
+    expect(isClaudeCommand('/opt/claudex run')).toBe(false);
   });
 });
 

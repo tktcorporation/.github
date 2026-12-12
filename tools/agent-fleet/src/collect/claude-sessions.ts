@@ -55,6 +55,11 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
+/** `ps -o command=` の 1 行が Claude CLI（引数付きを含む）かどうか。 */
+export function isClaudeCommand(command: string): boolean {
+  return /(?:^|[/\s])claude(?:-code)?(?:\s|$)/i.test(command);
+}
+
 // PID は終了後に OS が別プロセスへ再割り当てることがある。signal 0 だけでは stale な
 // sessions/<pid>.json を現行セッションとして復活させてしまうので、ps で Claude CLI
 // のプロセスであることも確認する。macOS と Linux のどちらでも使える POSIX `ps` を使い、
@@ -66,7 +71,7 @@ export function isClaudeProcess(pid: number): boolean {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    return /(?:^|[\\/\\s])claude(?:-code)?(?:[\\s]|$)/i.test(command);
+    return isClaudeCommand(command);
   } catch {
     return false;
   }
