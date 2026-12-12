@@ -20,7 +20,8 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, truncate
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { declaresHandler, firstTimeInSession, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, shown, untrustedReason } from './lib.mjs';
+import { declaresHandler, firstTimeInSession, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, untrustedReason } from './lib.mjs';
+import { list, say, writeError, writeHookOutput } from './message.mjs';
 
 /**
  * 入力と引数から、何をするかを決める。実行はしない。
@@ -36,20 +37,20 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   if (block) {
     for (const root of live) {
       const reason = untrustedReason(root);
-      if (reason) return { skip: `${shown(basename(root))}: ${reason}`, block };
+      if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
     }
   }
   const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
-  if (errors.length > 0) return { skip: errors.join('; '), block };
+  if (errors.length > 0) return { skip: list(errors, '; '), block };
   if (roots.length === 0) return { nothing: live.length === 0 ? 'no repository to run this hook in' : 'no repository declares this hook' };
   if (roots.length > 1) {
-    const names = roots.map((root) => shown(basename(root))).join(', ');
-    return { skip: `could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
+    const names = list(roots.map((root) => basename(root)));
+    return { skip: say`could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
   }
   const [root] = roots;
   const reason = untrustedReason(root);
-  if (reason) return { skip: `${shown(basename(root))}: ${reason}`, block };
+  if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
   const cwd = typeof input?.cwd === 'string' && isInside(input.cwd, root) ? input.cwd : root;
   return { run: { root, cwd } };
 }
@@ -96,7 +97,7 @@ function childEnv(root, env) {
 async function main() {
   const [matcher, onFailure, condition, command] = process.argv.slice(2);
   if (typeof command !== 'string' || command === '') {
-    process.stderr.write('usage: run-repo-hook.mjs <matcher> <onFailure> <if> <command>\n');
+    writeError(say`usage: run-repo-hook.mjs <matcher> <onFailure> <if> <command>`);
     process.exit(1);
   }
   const env = process.env;
@@ -106,7 +107,7 @@ async function main() {
     input = JSON.parse(raw.toString('utf8'));
   } catch (error) {
     // 失敗として返す。onFailure が block なら Claude Code が止める。
-    process.stderr.write(`repo-hooks could not read the hook input: ${error?.message ?? error}\n`);
+    writeError(say`repo-hooks could not read the hook input: ${error?.message ?? error}`);
     process.exit(1);
   }
 
@@ -116,11 +117,11 @@ async function main() {
   if (decision.skip) {
     if (decision.block) {
       // 失敗したら止める hook を動かせなかったので、失敗として返す。止めるかは onFailure に従って Claude Code が決める。
-      process.stderr.write(`repo hook did not run (${command}): ${decision.skip}\n`);
+      writeError(say`repo hook did not run (${command}): ${decision.skip}`);
       process.exit(1);
     }
-    const text = `repo hooks did not run: ${decision.skip}`;
-    if (firstTimeInSession(text, input, env)) process.stdout.write(`${JSON.stringify({ systemMessage: text })}\n`);
+    const text = say`repo hooks did not run: ${decision.skip}`;
+    if (firstTimeInSession(text, input, env)) writeHookOutput({ systemMessage: text });
     process.exit(0);
   }
 
@@ -141,7 +142,7 @@ async function main() {
   });
   child.stdin.end(inputForChild(input, raw, cwd));
   child.on('error', (error) => {
-    process.stderr.write(`repo-hooks could not start the hook: ${error?.message ?? error}\n`);
+    writeError(say`repo-hooks could not start the hook: ${error?.message ?? error}`);
     process.exit(1);
   });
   // 孫プロセスが出力を握ったまま残っても、子が終わった時点で終える（その出力の扱いは Claude Code に任せる）。

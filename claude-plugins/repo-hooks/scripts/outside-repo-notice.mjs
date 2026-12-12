@@ -11,11 +11,7 @@ import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { firstTimeInSession, governedChildren, ownersFrom, resolveRepoRoots } from './lib.mjs';
-
-/** POSIX sh で 1 語になるように引用する。 */
-const shQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
-/** 文に載せるパス。制御文字で行を足せないよう JSON の文字列にする。 */
-const plain = (text) => JSON.stringify(text);
+import { cdCommand, list, say, writeHookOutput } from './message.mjs';
 
 /** git か gh をコマンドとして含むか。どのリポジトリかは読まない（知らせるかどうかだけに使う）。 */
 const GIT_OR_GH = /(?:^|[\s;&|(`$/"'])(?:git|gh)(?=[\s;&|)"']|$)/;
@@ -27,10 +23,9 @@ export function noticeFor(input, env = process.env) {
   if (resolveRepoRoots(input, owners).length > 0) return null;
   const children = governedChildren(input?.cwd, owners);
   if (children.length === 0) return null;
-  // 制御文字やバッククォートを含むパスは、引用しても行やコードの区切りを崩すので cd の例に載せない。
-  const quotable = children.filter((dir) => !/[\u0000-\u001f\u007f`]/.test(dir));
-  const where = quotable.length > 0 ? quotable.map((dir) => `\`cd ${shQuote(dir)}\``).join(' or ') : '`cd` into the repository';
-  return `This call ran without the repository hooks, because the working directory ${plain(input.cwd)} is outside the repositories (${children.map((dir) => plain(basename(dir))).join(', ')}). Repository hooks check a call only when its working directory is inside the repository. Before further git, gh or GitHub tool calls, run ${where} as its own command in the main session; a subagent's working directory goes back after each call, so its calls are checked only by the repository's git pre-push hook and CI.`;
+  const hints = children.map(cdCommand).filter(Boolean);
+  const where = hints.length > 0 ? list(hints, ' or ') : say`\`cd\` into the repository`;
+  return say`This call ran without the repository hooks, because the working directory ${input.cwd} is outside the repositories (${list(children.map((dir) => basename(dir)))}). Repository hooks check a call only when its working directory is inside the repository. Before further git, gh or GitHub tool calls, run ${where} as its own command in the main session; a subagent's working directory goes back after each call, so its calls are checked only by the repository's git pre-push hook and CI.`;
 }
 
 function readStdin() {
@@ -51,9 +46,8 @@ async function main() {
   }
   const text = noticeFor(input);
   if (!text) process.exit(0);
-  const output = { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: text } };
-  if (firstTimeInSession(text, input, process.env)) output.systemMessage = `repo hooks did not run: ${text}`;
-  process.stdout.write(`${JSON.stringify(output)}\n`);
+  const systemMessage = firstTimeInSession(text, input, process.env) ? say`repo hooks did not run: ${text}` : undefined;
+  writeHookOutput({ hookEventName: 'PreToolUse', additionalContext: text, systemMessage });
 }
 
 function realpathOrNull(path) {

@@ -25,6 +25,9 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   - 止められたら（SIGTERM・SIGINT・SIGHUP）、子を孫プロセスごと止める。子が終われば、孫プロセスが残っていてもすぐ終える。
   - 何をしたかを `${CLAUDE_PLUGIN_DATA}/run-repo-hook.log` に 1 行ずつ残す（発火の確認用）。
 - このリポジトリの CI は、`hooks/hooks.json` が `.claude/settings.json` から生成したものと一致することを確かめる（`generate-hooks.mjs --check`）。
+- 利用者と Claude へ出す文は `scripts/message.mjs` だけで作る。差し込む値（リポジトリ・ブランチ・パスの名前、エラーの文）はほかの人が
+  名付けうるので、一律に 1 行の JSON の文字列として引用する。セッションで動くスクリプトがほかの場所で文を組み立てたり出力へ直接書いたり
+  すると、テスト（`scripts/message-boundary.test.mjs`）が落とす。
 
 ### 対象のリポジトリ
 
