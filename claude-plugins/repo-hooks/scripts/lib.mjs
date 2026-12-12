@@ -121,11 +121,14 @@ export function unreadableRepoPaths(input) {
   });
 }
 
-/** top より上で最初に見つかる .git のリポジトリを、git が読めないか。 */
+/** top より上にある .git のリポジトリのどれかを、git が読めないか（入れ子のサブモジュールの、さらに上の親も見る）。 */
 function unreadableAbove(top) {
   let current = dirname(top);
   while (current) {
-    if (existsSync(join(current, '.git'))) return git(current, ['rev-parse', '--show-toplevel']) === null;
+    if (existsSync(join(current, '.git'))) {
+      const above = git(current, ['rev-parse', '--show-toplevel']);
+      return above === null || unreadableAbove(above);
+    }
     const parent = dirname(current);
     current = parent === current ? null : parent;
   }

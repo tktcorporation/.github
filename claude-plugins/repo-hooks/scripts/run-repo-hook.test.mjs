@@ -652,6 +652,25 @@ describe('decide', () => {
     assert.equal(unreadable.block, true);
     assert.match(str(unreadable.skip), /git could not read the repository/);
   });
+  test('入れ子のサブモジュールの中でも、いちばん上の親を git が読めなければ止める hook は通さない', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const inner = join(home, 'inner');
+    execFileSync('git', ['init', '-q', inner]);
+    commit(inner, 'init');
+    const middle = join(home, 'middle');
+    execFileSync('git', ['init', '-q', middle]);
+    commit(middle, 'init');
+    execFileSync('git', ['-C', middle, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'in']);
+    gitIn(middle, 'commit', '-qm', 'add inner');
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', middle, 'mid']);
+    execFileSync('git', ['-C', join(repo, 'mid'), '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init']);
+    const deep = join(repo, 'mid', 'in');
+    assert.deepEqual(decide({ input: stopInput(deep), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd: deep } });
+    writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}[broken\n`);
+    const unreadable = decide({ input: stopInput(deep), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.equal(unreadable.block, true);
+    assert.match(str(unreadable.skip), /git could not read the repository/);
+  });
   test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
     const { repo } = workspace();
     writeFileSync(join(repo, '.claude', 'settings.json'), '{ broken');

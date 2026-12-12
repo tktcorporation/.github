@@ -5,13 +5,11 @@
 
 const MAX_VALUE_LENGTH = 120;
 /**
- * 文の見え方や区切りを崩す文字。制御文字（Cc）、見えない書式文字（Cf: 双方向の制御・ゼロ幅・タグ文字など）、
- * 私用領域（Co）、行と段落の区切り（Zl・Zp）、対にならないサロゲート（Cs）、表示されない文字（異体字セレクタ・ハングルの
- * フィラーなど Default_Ignorable_Code_Point）、引用が閉じたように見せる引用符（Pi・Pf・全角の "）、半角の空白以外の空白に見える
- * 文字、コードの区切りになるバッククォート。
- * 引用（quote）と cd の例（cdCommand）が同じ集合を使う。
+ * 引用した値と cd の例に、そのまま書く文字は印字できる ASCII（バッククォートを除く）に限る。それ以外は \uXXXX で書く。
+ * 見えない文字・向きを変える文字・引用符や空白に似た文字は Unicode に多く、似た文字を 1 つずつ挙げても漏れるため。
+ * ref やパスの名前はほぼ ASCII なので、読みやすさはほとんど失わない。バッククォートはコードの区切りになるので逃がす。
  */
-const UNSAFE = /[`\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Pi}\p{Pf}\uff02\u02b9-\u02bb\u02dd\u02ee\u05f3\u05f4\u2032-\u2037\u3003\u301d-\u301f\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2800]/gu;
+const UNSAFE = /[^\x20-\x5f\x61-\x7e]/gu;
 
 /** 1 文字を \uXXXX で書く。BMP の外の文字はサロゲートの対で書く。 */
 const escapeChar = (char) =>
@@ -35,14 +33,13 @@ export const isMessage = (value) => value instanceof Message;
 
 /**
  * 差し込む値を文の一部にする。Message と数はそのまま、それ以外は長さを絞って JSON の文字列にする。
- * JSON は改行・制御文字・引用符を逃がす。JSON が残す文字のうち UNSAFE に当たるものも逃がす。
+ * JSON は改行・制御文字・引用符を逃がす。JSON が残す ASCII の外の文字とバッククォートも逃がす。
  */
 function quote(value) {
   if (value instanceof Message || typeof value === 'number') return String(value);
   const text = String(value);
-  const short = text.length > MAX_VALUE_LENGTH ? `${text.slice(0, MAX_VALUE_LENGTH)}…` : text;
-  // 値の先頭の結合文字は、開きの引用符に重なって引用の区切りを見えにくくするので逃がす。
-  return JSON.stringify(short).replace(UNSAFE, escapeChar).replace(/^"(\p{M})/u, (_, mark) => `"${escapeChar(mark)}`);
+  const short = text.length > MAX_VALUE_LENGTH ? `${text.slice(0, MAX_VALUE_LENGTH)}...` : text;
+  return JSON.stringify(short).replace(UNSAFE, escapeChar);
 }
 
 /** 文を作るタグ。say`the branch ${branch} tracks ${merge}` */
@@ -62,8 +59,8 @@ export function list(values, separator = ', ') {
 }
 
 /**
- * sh でそのまま使える `cd '<dir>'`。シングルクォートは '\'' で逃がす。制御文字やバッククォートなど、
- * 引用しても行やコードの区切りを崩す文字を含むパスは例にしない（null）。
+ * sh でそのまま使える `cd '<dir>'`。シングルクォートは '\'' で逃がす。印字できる ASCII（バッククォートを除く）の外の
+ * 文字を含むパスは、' に似た文字で引用が閉じたように見せられるので例にしない（null）。
  */
 export function cdCommand(dir) {
   if (dir.search(UNSAFE) !== -1) return null;

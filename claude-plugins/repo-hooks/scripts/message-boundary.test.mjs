@@ -83,7 +83,7 @@ describe('message.mjs', () => {
   test('差し込む値は 1 行の JSON の文字列にし、作った文と数はそのまま入れる', () => {
     assert.equal(String(say`a ${'x\ny'} b`), 'a "x\\ny" b');
     assert.equal(String(say`${'a`b\u2028c'}`), '"a\\u0060b\\u2028c"');
-    assert.equal(String(say`${'x'.repeat(200)}`).length, 123);
+    assert.equal(String(say`${'x'.repeat(200)}`).length, 125);
     assert.equal(String(say`n=${3} ${say`inner ${'v'}`}`), 'n=3 inner "v"');
     assert.equal(String(list(['a', say`b`], ' or ')), '"a" or b');
     assert.ok(isMessage(say`x`));
@@ -108,7 +108,7 @@ describe('message.mjs', () => {
     for (const char of ['\u200b', '\u007f', '\ue000', '\u{e0041}']) assert.equal(cdCommand(`/w/a${char}b`), null, char);
     // 表示されない異体字セレクタ・ハングルのフィラーも逃がし、値の先頭の結合文字は引用符に重ならないよう逃がす
     assert.equal(String(say`${'a\ufe0fb\u{e0100}c\u3164d'}`), '"a\\ufe0fb\\udb40\\udd00c\\u3164d"');
-    assert.equal(String(say`${'\u0338x\u0301'}`), '"\\u0338x\u0301"');
+    assert.equal(String(say`${'\u0338x\u0301'}`), '"\\u0338x\\u0301"');
     assert.equal(cdCommand('/w/a\u3164b'), null);
     // 引用が閉じたように見せる引用符と、半角の空白以外の空白に見える文字も逃がす
     assert.equal(String(say`${'a\u201db\uff02c\u3000d\u2800e f'}`), '"a\\u201db\\uff02c\\u3000d\\u2800e f"');
@@ -116,7 +116,9 @@ describe('message.mjs', () => {
     for (const char of ['\u2033', '\u02ba', '\u05f4', '\u3003', '\u301e', '\u02ee', '\u2036', '\u02dd']) {
       assert.equal(String(say`${`a${char}b`}`), `"a\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}b"`, char);
     }
-    // 表示される文字はそのまま
-    assert.equal(String(say`${'日本語 é 😀'}`), '"日本語 é 😀"');
+    // ASCII の外の文字はすべて逃がし、印字できる ASCII はそのまま。' に似た文字を含むパスは cd の例にしない
+    assert.equal(String(say`${'日本 é ˶ ײ'}`), '"\\u65e5\\u672c \\u00e9 \\u02f6 \\u05f2"');
+    assert.equal(String(say`${"a-b_c/d.e~f'g"}`), '"a-b_c/d.e~f\'g"');
+    for (const char of ['\uff07', '\u02bc', '\ua78c', '\u00b4', '\u055a']) assert.equal(cdCommand(`/w/a${char}b`), null, char);
   });
 });
