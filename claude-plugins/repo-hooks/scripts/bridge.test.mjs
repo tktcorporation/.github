@@ -126,6 +126,20 @@ describe('resolveRepoRoot', () => {
     assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(foreign, 'a.ts') } }), repo);
     assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `ls; git -C ${other} status; git push` } }), repo);
   });
+  test('先頭の環境変数・ラッパー・括弧を読み飛ばし、cwd で決まらなければコマンドの途中の行き先も見る', () => {
+    const { home, repo } = workspace();
+    const other = join(home, 'other');
+    mkdirSync(join(other, '.claude'), { recursive: true });
+    execFileSync('git', ['init', '-q', other]);
+    execFileSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/other']);
+    writeFileSync(join(other, '.claude', 'settings.json'), '{}');
+    const at = (command) => resolveRepoRoot({ cwd: home, tool_input: { command } }, undefined, home);
+    assert.equal(at(`FOO=1 git -C ${repo} push`), repo);
+    assert.equal(at(`timeout 60 git -C ${repo} push`), repo);
+    assert.equal(at(`(cd ${repo} && gh pr create)`), repo);
+    assert.equal(at(`ls && cd ${other} && git push`), other);
+    assert.equal(at('ls'), null);
+  });
   test('設定を持つサードパーティのサブモジュールの中なら、親のリポジトリを使う', () => {
     const { home, repo } = workspace();
     const lib = join(home, 'lib');
@@ -389,6 +403,19 @@ describe('mergeResults', () => {
     const merged = JSON.parse(mergeResults('PreToolUse', [quiet]).stdout);
     assert.equal(merged.hookSpecificOutput.permissionDecision, 'deny');
     assert.match(merged.hookSpecificOutput.permissionDecisionReason, /stdio went quiet/);
+    // 何も出力していなければ止めない。Stop など止める判断にならないイベントでは読めた分を使い、知らせるだけにする。
+    assert.equal(mergeResults('PreToolUse', [{ ...quiet, stdout: '' }]).stdout.includes('deny'), false);
+    const stop = JSON.parse(mergeResults('Stop', [{ ...quiet, stdout: '' }]).stdout);
+    assert.equal(stop.decision, undefined);
+    assert.match(stop.systemMessage, /holding its output/);
+    const context = JSON.parse(mergeResults('SessionStart', [{ ...quiet, stdout: 'hi' }]).stdout);
+    assert.equal(context.hookSpecificOutput.additionalContext, 'hi');
+  });
+  test('hookEventName の無い hookSpecificOutput は失敗にし、null の項目はその項目だけ捨てる', () => {
+    const gate = { entry: { command: 'gate', onFailure: 'block' }, code: 0, stdout: JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow' } }), stderr: '', timedOut: false };
+    assert.equal(JSON.parse(mergeResults('PreToolUse', [gate]).stdout).hookSpecificOutput.permissionDecision, 'deny');
+    const withNull = ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: null, additionalContext: 'kept' } }));
+    assert.deepEqual(JSON.parse(mergeResults('PostToolUse', [withNull]).stdout).hookSpecificOutput, { hookEventName: 'PostToolUse', additionalContext: 'kept' });
   });
   test('別のイベントの hookSpecificOutput は使わない', () => {
     const merged = JSON.parse(mergeResults('PreToolUse', [ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', permissionDecision: 'allow' } }))]).stdout);

@@ -17,9 +17,11 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   解決する）、`cwd` の順に探し、最初に当たった、設定を持ち下の owner に当たる git リポジトリにする。サブモジュールが
   そうでなければ、親へたどってそうなるリポジトリにする（設定を持つサードパーティのサブモジュールでは親の hooks が
   動く）。設定の無いリポジトリや許可していないリポジトリを触っても、`cwd` のリポジトリの hooks が動く（Claude Code も
-  セッションを始めたディレクトリの設定で動く）。コマンドの途中の `cd`・`git -C` は見ないので、無害な `git -C` を
-  前に付けても対象は変わらない。どれにも当たらなければ、`cwd` の直下で `.claude/settings.json`
-  （か `settings.local.json`）を持ち、下の owner に当たるリポジトリがちょうど 1 つならそれにする。
+  セッションを始めたディレクトリの設定で動く）。Bash では先頭の環境変数の代入・`env`・`timeout` などのラッパー・
+  括弧を読み飛ばすが、`;`・`&&` の後ろの `cd`・`git -C` は見ないので、無害な `git -C` を前に付けても対象は
+  変わらない。どれにも当たらなければ、`cwd` の直下で `.claude/settings.json`
+  （か `settings.local.json`）を持ち、下の owner に当たるリポジトリがちょうど 1 つならそれにする。それでも
+  決まらなければ、コマンドの途中の `cd`・`git -C` の行き先も見る。
 - 実行するのは、`origin` が `github.com/tktcorporation/` か、クラウド環境の git の中継（`localhost` の
   `/git/tktcorporation/`）のリポジトリだけ（owner は `REPO_HOOKS_BRIDGE_OWNERS` で変えられる）。
   hooks はチェックアウト中の作業ツリーの設定から読むので、そのリポジトリの別ブランチを checkout すると、
@@ -28,7 +30,9 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   動かすので何もしない。
 - 子の hook は、リポジトリを `CLAUDE_PROJECT_DIR` にし、`cwd`（リポジトリの外ならリポジトリ）を作業ディレクトリに
   して実行する。既知の項目の型が合わない JSON や別のイベントの `hookSpecificOutput` は、Claude Code と同じく出力を
-  丸ごと捨てて失敗として扱う。出力を握ったままの孫プロセスを残した hook は、Claude Code と同じく出力を信用せず止める。
+  丸ごと捨てて失敗として扱う（`hookEventName` の無い `hookSpecificOutput` も同じ）。出力を握ったままの孫プロセスを
+  残した hook は、終わってから 10 秒待って打ち切る。PreToolUse（と PermissionRequest）で何かを出力していれば、
+  Claude Code と同じく出力を信用せず止め、ほかのイベントでは読めた分を使って知らせる（Claude Code の扱いは未確認）。
   止める結果（exit 2、`onFailure: "block"` の hook の失敗）は、イベントごとに Claude Code と同じ効き目の形で返す。
   PreToolUse は deny、PermissionRequest は拒否、UserPromptSubmit・Stop・PostToolUse などは
   `decision: "block"`、それ以外は exit 2。Claude Code と同じく、Stop・SubagentStop では `onFailure` を無視し、

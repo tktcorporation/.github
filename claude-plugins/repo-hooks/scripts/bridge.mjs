@@ -41,8 +41,8 @@ const FALLBACK_TIMEOUT_SECONDS = 600;
  */
 export const MAX_ENTRY_TIMEOUT_SECONDS = 570;
 
-/** 子のプロセスが終わった後、後ろで残ったプロセスが出力を持ったままのときに待つ時間。 */
-const DRAIN_MS = 2000;
+/** 子のプロセスが終わった後、後ろで残ったプロセスが出力を持ったままのときに待つ時間（Claude Code と同じ最大 10 秒）。 */
+const DRAIN_MS = 10_000;
 
 /** matcher を持つイベントと、照合する入力のフィールド。ここに無いイベントは全エントリを実行する。 */
 const MATCH_FIELD = {
@@ -133,8 +133,12 @@ function hasRepoSettings(root) {
 
 /** シェルの 1 語（引用符つきも可）。 */
 const WORD = String.raw`(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))`;
-const LEADING_CD = new RegExp(String.raw`^\s*cd\s+${WORD}`);
-const GIT_DASH_C = new RegExp(String.raw`^\s*git\s+-C\s+${WORD}`);
+/** コマンドの先頭に付く、行き先を変えない語（サブシェルの括弧・環境変数の代入・よく使うラッパー）。 */
+const PREFIX = String.raw`^\s*(?:\(\s*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|command|exec|nice|nohup|timeout\s+(?:-\S+\s+)*\S+)\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*`;
+const LEADING_CD = new RegExp(String.raw`${PREFIX}cd\s+${WORD}`);
+const GIT_DASH_C = new RegExp(String.raw`${PREFIX}git\s+-C\s+${WORD}`);
+/** コマンドのどこかにある cd・git -C。cwd から対象が決まらないときだけ使う。 */
+const ANY_TARGET = new RegExp(String.raw`(?:^|[\s;&|(])(?:cd|git\s+-C)\s+${WORD}`, 'g');
 
 /**
  * コマンド中のパスを絶対パスにする。`~` と `$HOME` を展開し、相対パスは cwd から解決する。
@@ -189,7 +193,14 @@ export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.e
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
     .map((entry) => join(cwd, entry.name))
     .filter((dir) => existsSync(join(dir, '.git')) && hasRepoSettings(dir) && isAllowedRepo(dir, owners));
-  return repos.length === 1 ? (git(repos[0], ['rev-parse', '--show-toplevel']) ?? repos[0]) : null;
+  if (repos.length === 1) return git(repos[0], ['rev-parse', '--show-toplevel']) ?? repos[0];
+  // 決まらなければ、コマンドの途中の cd・git -C の行き先から探す（何も動かないよりは、名指しされたリポジトリの hooks を動かす）。
+  for (const match of command.matchAll(ANY_TARGET)) {
+    const root = toplevelOf(shellPath(match, cwd, home));
+    const settingsRoot = root ? settingsRootFrom(root, owners) : null;
+    if (settingsRoot) return settingsRoot;
+  }
+  return null;
 }
 
 /**
@@ -408,6 +419,7 @@ function runEntry(entry, root, cwd, stdin, event) {
     const timer = setTimeout(() => {
       // 子が終わって出力の残りを待っている間なら、timeout ではなく終わった結果として扱う。
       if (exitCode !== null || exitSignal !== null) {
+        quiet = true;
         finish();
         return;
       }
@@ -428,8 +440,7 @@ function runEntry(entry, root, cwd, stdin, event) {
     child.on('exit', (code, signal) => {
       exitCode = code;
       exitSignal = signal;
-      // 孫が出力を持ったまま残ると close が来ないので、少し待って打ち切る。Claude Code はこの出力を
-      // 信用せずツールの呼び出しを止める（stdio went quiet）ので、打ち切った結果は止める失敗として扱う。
+      // 孫が出力を持ったまま残ると close が来ないので、少し待って打ち切る（扱いは mergeResults の quiet）。
       drainTimer = setTimeout(() => {
         quiet = true;
         finish();
@@ -477,6 +488,9 @@ export function classifyStdout(text) {
 
 const PERMISSION_RANK = { deny: 4, defer: 3, ask: 2, allow: 1 };
 const LEGACY_PRE_TOOL_DECISION = { block: 'deny', approve: 'allow' };
+
+/** 出力を握ったままの孫を残した hook の出力を信用せず止めるイベント。 */
+const QUIET_BLOCKS = new Set(['PreToolUse', 'PermissionRequest']);
 
 /** onFailure:"block" が効かないイベント（Claude Code の仕様。止まれなくなるだけなので）。 */
 const ON_FAILURE_IGNORED = new Set(['Stop', 'SubagentStop']);
@@ -537,9 +551,11 @@ function schemaProblem(json, event) {
   }
   const hso = json.hookSpecificOutput;
   if (!hso) return null;
-  if (hso.hookEventName !== undefined && hso.hookEventName !== event) return `hookEventName ${hso.hookEventName} on ${event}`;
+  // hookEventName は hookSpecificOutput に必須（Claude Code の hooks の仕様）。
+  if (hso.hookEventName !== event) return `hookEventName ${hso.hookEventName ?? '(missing)'} on ${event}`;
   for (const [key, type] of Object.entries(HSO_FIELD_TYPES)) {
-    if (hso[key] !== undefined && !hasType(hso[key], type)) return `${key} has the wrong type`;
+    // null を受け付けるかは確かめていないので、失敗にせず下でその項目だけを捨てる。
+    if (hso[key] !== undefined && hso[key] !== null && !hasType(hso[key], type)) return `${key} has the wrong type`;
   }
   return null;
 }
@@ -621,9 +637,14 @@ export function mergeResults(event, results, skipped = [], extraNotices = []) {
   for (const result of results) {
     const { entry } = result;
     const label = shortLabel(entry);
-    if (result.quiet) {
-      blockMessages.push(`repo hook left a background process holding its output (stdio went quiet); refusing to honor its output: ${label}`);
-      continue;
+    // 出力を握ったままの孫を残した hook。Claude Code は PreToolUse で何かを出力していればツールの呼び出しを止める
+    // （stdio went quiet）。中継は許可の判断になる PermissionRequest も同じに扱い、ほかのイベントでは読めた分を使う。
+    if (result.quiet && !result.timedOut) {
+      if (QUIET_BLOCKS.has(event) && result.stdout.trim()) {
+        blockMessages.push(`repo hook left a background process holding its output (stdio went quiet); refusing to honor its output: ${label}`);
+        continue;
+      }
+      notices.push(`repo hook left a background process holding its output: ${label}`);
     }
     let out = result.timedOut ? { kind: 'empty' } : classifyStdout(result.stdout);
     let schemaError = null;
@@ -674,7 +695,7 @@ export function mergeResults(event, results, skipped = [], extraNotices = []) {
     const hso = json.hookSpecificOutput;
     if (!hso || typeof hso !== 'object') continue;
     for (const [key, value] of Object.entries(hso)) {
-      if (key === 'hookEventName' || key === 'permissionDecisionReason') continue;
+      if (key === 'hookEventName' || key === 'permissionDecisionReason' || (HSO_FIELD_TYPES[key] && value === null)) continue;
       if (key === 'additionalContext') {
         if (typeof value === 'string' && value) contexts.push(value);
       } else if (key === 'permissionDecision') {
