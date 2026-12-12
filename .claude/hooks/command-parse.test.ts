@@ -47,6 +47,10 @@ describe('worktreeAddPath', () => {
     // 動的な語（展開後に何語に分かれるか分からない）
     expect(worktreeAddPath(['-b', undefined, '.claude/worktrees/y'])).toBeUndefined();
     expect(worktreeAddPath([undefined, '.claude/worktrees/a'])).toBeUndefined();
+    // glob（シェルが展開し、.[.] が .. になりうる）
+    expect(worktreeAddPath(['.claude/worktrees/.[.]/.[.]/empty'])).toBeUndefined();
+    expect(worktreeAddPath(['.claude/worktrees/.?/.?/empty'])).toBeUndefined();
+    expect(worktreeAddPath(['.claude/worktrees/*'])).toBeUndefined();
     // 位置引数の数が合わない
     expect(worktreeAddPath(['-b', 'topic'])).toBeUndefined();
     expect(worktreeAddPath(['.claude/worktrees/a', 'HEAD', 'extra'])).toBeUndefined();
