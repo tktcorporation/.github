@@ -52,13 +52,14 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   `/git/tktcorporation/`）のリポジトリだけ（owner は `REPO_HOOKS_BRIDGE_OWNERS` で変えられる）。
 - hooks はチェックアウト中の作業ツリーの設定から読む。フォークからの PR のブランチの hooks を誰の確認も無く
   動かさないよう、origin のブランチに無いコミットのうち、ほかから取り込んだものが HEAD にあれば動かさず知らせる。
-  - origin のブランチとは、origin と同じ GitHub リポジトリを指すリモート（URL の書き方は問わない）の fetch の
-    refspec が `refs/heads/` から写す先の ref と、`FETCH_HEAD` のうちそのリポジトリのブランチ・タグの行。
-    GitHub ではリポジトリへ書き込める人しかブランチを置けない。
-  - 信頼しないのは、それ以外の `refs/remotes/*`・`refs/pull/*`（`refs/pull/*/head` を `refs/remotes/origin/pr/*` へ
-    写すような、同じリモートの別の写し方も含む）と `FETCH_HEAD` のほかの行に載っているコミット、`refs/pull/*` か
-    別のリポジトリのリモートを追うブランチ。
+  - origin のブランチとは、origin と同じ GitHub リポジトリを指すリモート（URL の書き方は問わない）の名前の下の
+    `refs/remotes/<リモート>/*` と、`FETCH_HEAD`（本体とすべての worktree の分）のうちそのリポジトリのブランチ・
+    タグの行。GitHub ではリポジトリへ書き込める人しかブランチを置けない。
+  - 信頼しないのは、それ以外の `refs/remotes/*`・`refs/pull/*` と、fetch の設定が `refs/heads/` 以外から写す先の ref
+    （`+refs/pull/*/head:refs/remotes/origin/pr/*` の `refs/remotes/origin/pr/*` など）、`FETCH_HEAD` のほかの行に
+    載っているコミット、`refs/pull/*` か別のリポジトリを追うブランチ。
   - 手元で作って未 push のコミットは動かす（push 前の検査を止めないため）。git が履歴を読めなければ動かさない。
+  - 動かさないときも、`onFailure: "block"` の hook に当たるツールのイベント（PreToolUse・PermissionRequest）は止める。
 - セッションをそのリポジトリ（かその worktree の本体）で始めたときは、Claude Code 自身が hooks を
   動かすので何もしない。
 
@@ -76,17 +77,22 @@ SubagentStart、SubagentStop、Stop、StopFailure、PreCompact、PostCompact）�
 - `async` の hook は起動するだけで、出力（`additionalContext`・`systemMessage`）は Claude に届かない。
   `asyncRewake` も `async` と同じに扱い、終わっても Claude を起こさない。
 - 1 つのイベントに当たる hook が枠（普通 6・`onFailure: "block"` 2）より多いと、溢れた分は動かない。
-- `onFailure: "block"` の枠は、枠そのものが動けない（node が無い、スクリプトが読めないなど）ときも失敗として
-  止める。そのときは、リポジトリに `onFailure: "block"` の hook が無くても、中継する全イベントが止まる。
-- プラグインの hook として動くので、UserPromptSubmit・Stop・SubagentStop で stdout が空、stderr に
-  `No such file` か `can't open` を含む exit 2 は、Claude Code がスクリプトの欠落とみなして止めない。
+- `onFailure: "block"` の枠は、枠そのものが動けない（node が無い、スクリプトが読めないなど）ときも失敗として扱われる。
+  そのときは、リポジトリに `onFailure: "block"` の hook が無くても、止められるイベント（PreToolUse・UserPromptSubmit
+  など）は止まり、PermissionRequest は拒否される。`onFailure` の効かない Stop・SubagentStop と、止められない
+  イベント（PostToolUse・SessionStart など）では stderr が出るだけ。
+- プラグインの hook として動くので、UserPromptSubmit で stdout が空、stderr に `No such file` か `can't open` を
+  含む exit 2 は、Claude Code がスクリプトの欠落とみなして止めない（Stop・SubagentStop ではリポジトリの hooks でも同じ）。
+- プラグインの読み込みがセッションの開始より遅れると、SessionStart の hook の文脈が最初のプロンプトに間に合わず、
+  `initialUserMessage`・`sessionTitle` は使われない（Claude Code の hooks の文書による。この環境で起きるかは未確認）。
 - エラーの表示は、リポジトリの hook の名前ではなく枠（`bridge.mjs plain 0` など）の名前で、`[plugin:repo-hooks]` が
   付く。リポジトリの hook の `statusMessage` は表示されない。
 - 各枠は割り当てを別々に計算する。イベントの途中で設定やチェックアウトが変わると、枠ごとに違う割り当てになりうる。
 - 割り当ての計算そのもの（設定の読み込みなど）が例外で落ちたときは、どの枠も hook を動かさずに通し、残りの枠が
   知らせる（中継の不具合で全ツールを止めないため）。
-- 取り込んだコミットの見分けは手元の git の記録による。取り込んだ後に `FETCH_HEAD` が上書きされた、パッチを
-  当てた、作業ツリーに直接書いた、などの場合は見分けられない。
+- 取り込んだコミットの見分けは手元の git の記録による。取り込んだ後に `FETCH_HEAD` が上書きされた、
+  `git fetch origin refs/pull/<n>/head:refs/remotes/origin/<名前>` のように origin の名前の下へ手で写した、
+  パッチを当てた、作業ツリーに直接書いた、などの場合は見分けられない。
 - 対象のリポジトリはツールの入力のパスか `cwd` で決める。`cwd` がリポジトリの外で、その直下に許可した owner の
   リポジトリが 2 つ以上あると、パスを持たないツール（MCP など）と、ツールに結び付かないイベント（SessionStart・
   UserPromptSubmit・Stop など）の hook は動かない。

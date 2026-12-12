@@ -320,12 +320,22 @@ export function selectEntries(hooks, input) {
     })
     .filter((entry) => {
       if (entry?.type === 'command' && typeof entry.command === 'string') return true;
-      if (entry && typeof entry.type === 'string') skipped.push({ entry: { command: `(${entry.type} hook)` }, why: `${entry.type} hooks are not supported by repo-hooks` });
+      if (entry && typeof entry.type === 'string') skipped.push({ entry: { ...entry, command: `(${entry.type} hook)` }, why: `${entry.type} hooks are not supported by repo-hooks` });
       return false;
     })
     .filter((entry) => {
-      // settings.json と settings.local.json に同じ hook があっても 1 回だけ動かす（Claude Code と同じ）。
-      const key = JSON.stringify([entry.command, entry.args ?? null, entry.shell ?? null, entry[AS_BASH] === true]);
+      // settings.json と settings.local.json に同じ hook があっても 1 回だけ動かす。動かし方（onFailure・async・timeout）が
+      // 違えば別の hook として両方動かす（どちらを残すかを決めると、失敗で止める側を落としうるため）。
+      const key = JSON.stringify([
+        entry.command,
+        entry.args ?? null,
+        entry.shell ?? null,
+        entry[AS_BASH] === true,
+        entry.onFailure ?? null,
+        entry.async ?? null,
+        entry.asyncRewake ?? null,
+        entry.timeout ?? null,
+      ]);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -404,6 +414,21 @@ function refPattern(text) {
   return new RegExp(`^${escaped.replace('*', '.+')}$`);
 }
 
+/** 本体とすべての worktree の FETCH_HEAD のパス。 */
+function fetchHeads(root) {
+  const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!common) return [];
+  const files = [join(common, 'FETCH_HEAD')];
+  try {
+    for (const entry of readdirSync(join(common, 'worktrees'), { withFileTypes: true })) {
+      if (entry.isDirectory()) files.push(join(common, 'worktrees', entry.name, 'FETCH_HEAD'));
+    }
+  } catch {
+    // worktree が無い
+  }
+  return files.filter((file) => existsSync(file));
+}
+
 /**
  * origin と同じ GitHub リポジトリを指すリモートの名前。clone の URL の書き方（https・ssh・クラウドの中継）が違っても
  * 同じリポジトリなら同じものとして扱う。
@@ -421,9 +446,9 @@ function originRemotes(root) {
  * リポジトリの外から来たコミットが HEAD にあれば、その理由を返す。無ければ null。
  * origin のブランチに無いコミットのうち、origin のブランチ以外から取り込んだもの（フォークの PR のブランチ）が
  * HEAD にあると、そのコミットの .claude/settings.json の hooks を誰の確認も無く動かすことになるため。
- * origin のブランチとは、origin と同じリポジトリを指すリモートの fetch の refspec が refs/heads/ から写す先の ref で、
- * GitHub ではリポジトリへ書き込める人しか置けない。同じリモートでも refs/pull/ などを写した ref はフォークの
- * コミットを含むので信頼しない。セッションの中で作って未 push のコミットはどこからも取り込んでいないので、動かす。
+ * origin のブランチとは、origin と同じリポジトリを指すリモートの名前の下の ref と、fetch の refspec が refs/heads/ から
+ * 写す先の ref で、GitHub ではリポジトリへ書き込める人しか置けない。refspec が refs/pull/ などから写す先の ref は
+ * フォークのコミットを含むので信頼しない。セッションの中で作って未 push のコミットはどこからも取り込んでいないので、動かす。
  */
 export function untrustedReason(root) {
   const head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']);
@@ -434,7 +459,9 @@ export function untrustedReason(root) {
     const merge = git(root, ['config', '--get', `branch.${branch}.merge`]);
     if (merge?.startsWith('refs/pull/')) return `the branch ${branch} tracks ${merge}`;
     const remote = git(root, ['config', '--get', `branch.${branch}.remote`]);
-    if (remote && remote !== '.' && !names.includes(remote)) return `the branch ${branch} tracks ${remote}, which is not origin`;
+    // 追う先は、リモートの名前か URL（gh が対応するリモートを見つけられないと URL を書く）。
+    const sameRepo = remote === '.' || names.includes(remote) || (originRepo && repoOfRemote(remote) === originRepo);
+    if (remote && !sameRepo) return `the branch ${branch} tracks ${remote}, which is not origin`;
   }
   // 各リモートの fetch の refspec を、写す先の ref の型と、信頼できる写し方か（origin のリポジトリの refs/heads/ から）に分ける。
   const remotes = (git(root, ['remote']) ?? '').split('\n').filter(Boolean);
@@ -446,15 +473,19 @@ export function untrustedReason(root) {
       .map(([, source, destination]) => ({ pattern: refPattern(destination), trusted: names.includes(name) && source.startsWith('refs/heads/') })),
   );
   const refs = (git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes', 'refs/pull']) ?? '').split('\n').filter(Boolean);
-  // 信頼できない写し方でも同じ ref に届くなら（refs/pull/*/head を refs/remotes/origin/pr/* へ写すなど）信頼しない。
+  // origin と同じリポジトリのリモートの名前の下の ref は、信頼できない写し方（refs/pull/*/head を
+  // refs/remotes/origin/pr/* へ写すなど）が設定に無ければ信頼する。1 ブランチだけを写す clone で
+  // `git fetch origin <branch>:refs/remotes/origin/<branch>` と取り込んだブランチも、refspec に無いが信頼する。
+  const underOrigin = (ref) => names.some((name) => ref.startsWith(`refs/remotes/${name}/`));
   const trusted = refs.filter((ref) => {
     const hits = mappings.filter((mapping) => mapping.pattern.test(ref));
-    return hits.length > 0 && hits.every((mapping) => mapping.trusted);
+    if (hits.some((mapping) => !mapping.trusted)) return false;
+    return hits.length > 0 || underOrigin(ref);
   });
   const outside = refs.filter((ref) => !trusted.includes(ref));
   // FETCH_HEAD は refspec を通さずに取り込んだ先頭も持つ。origin のブランチとタグだけを信頼する。
-  const fetchHead = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'FETCH_HEAD']);
-  if (fetchHead && existsSync(fetchHead)) {
+  // worktree ごとに別の FETCH_HEAD があり、本体で取り込んだものから worktree を作れるので、すべての worktree の分を読む。
+  for (const fetchHead of fetchHeads(root)) {
     for (const line of readFileSync(fetchHead, 'utf8').split('\n')) {
       const fields = /^([0-9a-f]{40,64})\t[^\t]*\t(.*)$/.exec(line);
       if (!fields) continue;
@@ -503,7 +534,15 @@ export function planEvent(input, env = process.env) {
   if (run.length === 0 && skipped.length === 0 && readErrors.length === 0) return { ...empty, root, skip: 'no-entries' };
   const reason = untrustedReason(root);
   if (reason) {
-    return { ...empty, root, skip: 'untrusted', notices: [`repo-hooks did not run the hooks of ${root}: ${reason}. Check the hooks before running them yourself.`] };
+    // 失敗したら止めるべき hook（onFailure: block）があれば、動かさないことも失敗として扱い、ツールのイベントでは止める。
+    const gates = [...run, ...skipped.map(({ entry }) => entry)].filter((entry) => entry.onFailure === 'block');
+    return {
+      ...empty,
+      root,
+      skip: 'untrusted',
+      notices: [`repo-hooks did not run the hooks of ${root}: ${reason}. Check the hooks before running them yourself.`],
+      unrun: gates.map((entry) => `not trusted (${reason}): ${shortLabel(entry)}`),
+    };
   }
   // 入力の cwd は書き換えない（hook がコマンドの相対パスを cwd から解決するため）。hook を動かす場所だけ、
   // cwd がリポジトリの外ならリポジトリの最上位にする（相対パスで書かれた hook のコマンドを見つけられるように）。
@@ -692,14 +731,16 @@ function firstTimeInSession(text, input, env) {
 export function restOutput(plan, input, env = process.env) {
   for (const entry of plan.background) startInBackground(entry, plan.root, plan.cwd, entry[AS_BASH] === true ? plan.bashStdin : plan.stdin);
   if (plan.unrun.length > 0) {
-    const reason = `repo-hooks could not run ${plan.unrun.length} repo hook(s) on ${plan.event}: ${plan.unrun.join('; ')}`;
+    const summary = `repo-hooks could not run ${plan.unrun.length} repo hook(s) on ${plan.event}: ${plan.unrun.join('; ')}`;
+    // 止めるときは知らせも理由に含める（止めた後は知らせを出さないため）。
+    const reason = [summary, ...plan.notices].join('\n');
     if (plan.event === 'PreToolUse') {
       return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
     }
     if (plan.event === 'PermissionRequest') {
       return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: reason } } });
     }
-    plan.notices.push(reason);
+    plan.notices.push(summary);
   }
   const fresh = plan.notices.filter((text) => firstTimeInSession(text, input, env));
   return fresh.length > 0 ? JSON.stringify({ systemMessage: fresh.join('\n') }) : '';

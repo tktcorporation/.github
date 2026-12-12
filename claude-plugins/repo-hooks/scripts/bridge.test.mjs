@@ -273,6 +273,12 @@ describe('selectEntries', () => {
     const { run } = selectEntries({ Stop: [command('same'), command('same'), command('same', { args: ['a'] })] }, { hook_event_name: 'Stop' });
     assert.equal(run.length, 2);
   });
+  test('動かし方が違う同じ command は両方残し、command 以外の型の hook も onFailure を保つ', () => {
+    const { run } = selectEntries({ Stop: [command('same'), command('same', { onFailure: 'block' })] }, { hook_event_name: 'Stop' });
+    assert.deepEqual(run.map((e) => e.onFailure), [undefined, 'block']);
+    const { skipped } = selectEntries({ Stop: [{ hooks: [{ type: 'mcp_tool', server: 's', tool: 't', onFailure: 'block' }] }] }, { hook_event_name: 'Stop' });
+    assert.equal(skipped[0].entry.onFailure, 'block');
+  });
   test('if と PowerShell の hook は評価できないので、飛ばして理由を返す', () => {
     const picked = selectEntries(
       {
@@ -436,6 +442,33 @@ describe('untrustedReason', () => {
     writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\tbranch 'feature' of https://github.com/someone-else/sample\n`);
     assert.match(untrustedReason(repo), /FETCH_HEAD/);
   });
+  test('1 ブランチだけを写す clone で、origin の名前の下へ手で取り込んだブランチと URL で追うブランチは信用する', () => {
+    const { repo } = workspace();
+    gitIn(repo, 'config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    const feature = commit(repo, 'feature on origin');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/feature', feature);
+    commit(repo, 'stacked local work');
+    assert.equal(untrustedReason(repo), null);
+    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
+    gitIn(repo, 'config', `branch.${branch}.remote`, 'https://github.com/tktcorporation/sample.git');
+    assert.equal(untrustedReason(repo), null);
+    gitIn(repo, 'config', `branch.${branch}.remote`, 'https://github.com/someone-else/sample.git');
+    assert.match(untrustedReason(repo), /not origin/);
+  });
+  test('本体で取り込んで作った worktree でも、取り込んだコミットを見分ける', () => {
+    const { home, repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    const forked = commit(repo, 'from a fork');
+    gitIn(repo, 'reset', '-q', '--hard', base);
+    const tree = join(home, 'wt');
+    gitIn(repo, 'worktree', 'add', '-q', '-b', 'pr', tree, forked);
+    assert.equal(untrustedReason(tree), null);
+    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${forked}\t\t'refs/pull/9/head' of https://github.com/tktcorporation/sample\n`);
+    assert.match(untrustedReason(tree), /FETCH_HEAD/);
+  });
   test('信用しないリポジトリの hook は動かさず、理由を知らせる', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
     commit(repo, 'base');
@@ -444,6 +477,18 @@ describe('untrustedReason', () => {
     assert.equal(plan.skip, 'untrusted');
     assert.deepEqual(plan.plain, []);
     assert.match(restOutput(plan, {}, {}), /did not run the hooks/);
+  });
+  test('信用しないリポジトリでも、onFailure:block の hook に当たるツールは止める', () => {
+    const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'mcp__.*', ...command('gate', { onFailure: 'block' }) }] } });
+    commit(repo, 'base');
+    gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
+    const gated = planEvent({ hook_event_name: 'PreToolUse', tool_name: 'mcp__github__create_pull_request', cwd: home }, {});
+    const output = JSON.parse(restOutput(gated, {}, {})).hookSpecificOutput;
+    assert.equal(output.permissionDecision, 'deny');
+    assert.match(output.permissionDecisionReason, /not trusted/);
+    assert.match(output.permissionDecisionReason, /did not run the hooks/);
+    // 当たらないツールは止めない
+    assert.deepEqual(planEvent({ hook_event_name: 'PreToolUse', tool_name: 'Read', cwd: home }, {}).unrun, []);
   });
 });
 
