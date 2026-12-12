@@ -78,7 +78,7 @@ describe('resolveRepoRoots', () => {
     temps.push(outside);
     assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(outside, 'note.txt') } }), null);
   });
-  test('cwd がリポジトリの中なら、別のリポジトリのファイルを触ってもセッションのディレクトリの設定で動かす', () => {
+  test('cwd のリポジトリが対象なら、別のリポジトリのファイルを触っても cwd のリポジトリで動かす', () => {
     const { home, repo } = workspace();
     const other = addRepo(home, 'other');
     assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(other, 'a.ts') } }), repo);
@@ -276,6 +276,12 @@ describe('nativeHooksActive', () => {
     const { repo } = workspace();
     assert.equal(nativeHooksActive(repo, { CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' }), false);
     assert.equal(nativeHooksActive(repo, {}), true);
+  });
+  test('git がリポジトリを読めなくても、Claude Code が設定を読むセッションなら何もしない', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    writeFileSync(join(repo, '.git', 'config'), '[broken\n');
+    assert.equal(nativeHooksActive(repo, {}), true);
+    assert.ok(decide({ input: { hook_event_name: 'Stop', cwd: repo }, matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
   });
 });
 

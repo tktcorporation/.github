@@ -26,7 +26,8 @@ claude.ai のプロジェクトのクラウドのスレッドはリポジトリ�
 - 信頼はフォルダ単位で決め、ブランチやコミットの出どころでは判定し直さない（Claude Code のワークスペースの信頼、VS Code の Workspace Trust と同じ単位）。
   実行する command は配布元に書いたものだが、command が呼ぶスクリプトはチェックアウト中の作業ツリーのものになる。
 - Claude Code 自身がフォルダの hooks を動かすセッションでは、何もしない（二重に動かさない）。
-- `cwd` がリポジトリの外のまま git・gh や GitHub のツールを使うときは、`scripts/outside-repo-notice.mjs` がリポジトリへの `cd` を知らせる（止めはしない）。
+- `cwd` がリポジトリの外で、`cwd` の直下に対象のリポジトリがあるとき、Bash の git・gh や配布元の hooks が見る MCP のツールを使うと、
+  `scripts/outside-repo-notice.mjs` がリポジトリへの `cd` を知らせる（止めはしない）。
 
 ## 動かせなかったとき
 

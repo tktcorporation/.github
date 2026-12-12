@@ -183,10 +183,9 @@ export function realpathOrNull(path) {
 export function nativeHooksActive(projectDir, env = process.env) {
   if (!projectDir || env.CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS === '0') return false;
   const project = realpathOrNull(projectDir);
-  // ~/.claude/settings.json は利用者の設定で、フォルダの設定ではない。リポジトリの最上位で始めたときだけ数える。
-  if (!project || !hasRepoSettings(project)) return false;
-  const top = git(project, ['rev-parse', '--show-toplevel']);
-  return Boolean(top && realpathOrNull(top) === project);
+  // ~/.claude/settings.json は利用者の設定で、フォルダの設定ではない。リポジトリの最上位（.git がある）で始めたときだけ数える。
+  // Claude Code は git を通さずに設定を読むので、ここでも git には尋ねない（git が読めないリポジトリでも Claude Code は hooks を動かす）。
+  return Boolean(project && hasRepoSettings(project) && existsSync(join(project, '.git')));
 }
 
 /** settings.json と settings.local.json の hooks を合わせる。disableAllHooks は local が優先する。 */
