@@ -24,7 +24,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   gitTarget,
-  worktreeAddPath,
+  isPlainWorktreeAdd,
   parseCommands,
   wordValue,
   type ShellWord,
@@ -327,10 +327,9 @@ for (const entry of commands) {
   if (!entry.direct || entry.name !== 'git') continue;
   const target = gitTarget(entry);
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
-  const path = worktreeAddPath(target.args.slice(1).map(wordValue));
-  if (path === undefined || !path.startsWith('.claude/worktrees/'))
+  if (!isPlainWorktreeAdd(target.args.slice(1), entry.source))
     block(
-      'worktreeは.claude/worktrees/配下に作成してください（オプションは正式な綴りで、例: git worktree add -b <branch> .claude/worktrees/<name> [<commit>]）。',
+      'worktreeは.claude/worktrees/<name> に作成してください。1行・引用符やワイルドカードなし・オプションは正式な綴りで書いてください（例: git worktree add -b <branch> .claude/worktrees/<name> [<commit>]）。',
     );
 }
 const REVERT_SUBCOMMANDS = new Set([

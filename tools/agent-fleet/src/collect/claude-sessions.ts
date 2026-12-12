@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { str, time } from './claude-jobs';
@@ -78,17 +78,34 @@ export function isClaudeArgv(argv: readonly string[]): boolean {
   return SCRIPT_RUNNERS.has(baseName(program)) && script !== undefined && isClaudeExecutable(script);
 }
 
-/**
- * macOS で runtime（node など）経由の起動を見分ける。`ps -o command=` の先頭の語（runtime の argv[0]）を除き、
- * 残りの先頭が Claude の実行ファイルのパスかを、空白を含むパスも考えて空白の位置ごとに確かめる。
- */
-export function isClaudeScriptCommand(command: string): boolean {
-  const rest = command.trim().replace(/^\S+\s+/u, '');
-  if (rest === command.trim()) return false;
-  for (let end = rest.indexOf(' '); ; end = rest.indexOf(' ', end + 1)) {
-    if (isClaudeExecutable(end === -1 ? rest : rest.slice(0, end))) return true;
-    if (end === -1) return false;
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
   }
+}
+
+/**
+ * macOS で runtime（node など）経由の起動を見分ける。`ps -o command=` の先頭の語（runtime の argv[0]）を除いた残りは
+ * 空白で引数の境目が分からないので、空白の手前で切った接頭辞のうち実在する通常ファイルを探し、それがちょうど 1 つで、
+ * Claude の実行ファイルの名前のときだけ Claude とする（`--data-dir /var/lib/claude` のような引数は実在するスクリプトにならない）。
+ * PATH 経由の shebang 起動ではスクリプトは絶対パスで渡るので、`/` で始まらないものは扱わない。
+ */
+export function isClaudeScriptCommand(
+  command: string,
+  isFile: (path: string) => boolean = isRegularFile,
+): boolean {
+  const line = command.trim();
+  const rest = line.replace(/^\S+\s+/u, '');
+  if (rest === line || !rest.startsWith('/')) return false;
+  const scripts: string[] = [];
+  for (let end = rest.indexOf(' '); ; end = rest.indexOf(' ', end + 1)) {
+    const candidate = end === -1 ? rest : rest.slice(0, end);
+    if (isFile(candidate)) scripts.push(candidate);
+    if (end === -1) break;
+  }
+  return scripts.length === 1 && isClaudeExecutable(scripts[0] ?? '');
 }
 
 function psField(pid: number, field: string): string | null {
