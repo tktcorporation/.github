@@ -332,7 +332,7 @@ for (const entry of commands) {
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
   // 字面で作成先が外と分かるときだけ先に止める。読めない書き方は通し、実行後に post-bash-guard が git の状態で確かめる
   const destination = worktreeAddDestination(target.args.slice(1));
-  if (destination !== undefined && !destination.replace(/^\.\//u, '').startsWith('.claude/worktrees/'))
+  if (destination !== undefined && !/(?:^|\/)\.claude\/worktrees\/[^/]/u.test(destination))
     block('worktreeは.claude/worktrees/<name> に作成してください（例: git worktree add -b <branch> .claude/worktrees/<name>）。');
 }
 const REVERT_SUBCOMMANDS = new Set([

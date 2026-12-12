@@ -2,28 +2,41 @@
  * worktree が `.claude/worktrees/<name>` の外に作られていないかを、コマンドの字面ではなく git の状態で確かめる。
  *
  * pre-bash-guard の字面検査は、bash とパーサーの読みが食い違う書き方（コメントに見える CR、行継続、
- * 空のバッククォート、ラッパーコマンドなど）で抜けうる。字面の検査は案内として残し、保証は実行結果の
- * `git worktree list` で取る（Bash の前にセッションごとの基準を記録し、後で増えた worktree を比べる）。
+ * 空のバッククォート、ラッパーコマンドなど）で抜けうる。字面の検査は案内として残し、確認は実行結果の
+ * `git worktree list` で取る。Bash の前にセッションごとの基準を記録し、Bash の後に増えた worktree を比べる。
  * 基準より前からある worktree（人が作ったものなど）は対象にしない。
+ *
+ * 見逃しうるもの: 基準を取った後に別のセッションや人が作った worktree は区別できないので、作った覚えが
+ * なければ人に確かめるよう案内する。最後の Bash より後にバックグラウンドで作られたものは、次の Bash まで見えない。
  */
 import { realpathSync } from 'node:fs';
-import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { $ } from 'bun';
 import { gitCommonDir, isRecord } from './hook-utils.ts';
 
-/** 古い基準ファイルを消すまでの期間。セッションの終わりは hook から分からないので、期間で片付ける。 */
-const BASELINE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** 使われていない基準ファイルを消すまでの期間。基準は Bash の前に読むたびに更新時刻を進める。 */
+const BASELINE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** `git worktree list --porcelain -z` の worktree の絶対パス。先頭が主チェックアウト。git の外なら null。 */
-export async function listWorktrees(cwd: string): Promise<string[] | null> {
-  const result = await $`git -C ${cwd} worktree list --porcelain -z`.quiet().nothrow();
-  if (result.exitCode !== 0) return null;
-  return result
-    .text()
-    .split('\0')
+interface Baseline {
+  /** 基準を取った時点の worktree と、知らせ済みの worktree。どちらも以後は知らせない。 */
+  known: string[];
+}
+
+/** porcelain 出力の worktree の絶対パス。先頭が主チェックアウト。`-z` は git 2.36 から。 */
+export function parseWorktreeList(porcelain: string, separator: '\0' | '\n'): string[] {
+  return porcelain
+    .split(separator)
     .filter((field) => field.startsWith('worktree '))
     .map((field) => field.slice('worktree '.length));
+}
+
+/** `git worktree list` の worktree の絶対パス。先頭が主チェックアウト。git の外なら null。 */
+export async function listWorktrees(cwd: string): Promise<string[] | null> {
+  const nul = await $`git -C ${cwd} worktree list --porcelain -z`.quiet().nothrow();
+  if (nul.exitCode === 0) return parseWorktreeList(nul.text(), '\0');
+  const lines = await $`git -C ${cwd} worktree list --porcelain`.quiet().nothrow();
+  return lines.exitCode === 0 ? parseWorktreeList(lines.text(), '\n') : null;
 }
 
 function realPath(path: string): string {
@@ -34,9 +47,9 @@ function realPath(path: string): string {
   }
 }
 
-/** 主チェックアウト直下の `.claude/worktrees/<name>`（1 階層）にあるか。 */
+/** 主チェックアウト直下の `.claude/worktrees/<name>`（1 階層）にあるか。どちらもシンボリックリンクを解いて比べる。 */
 export function isPlacedWorktree(path: string, mainCheckout: string): boolean {
-  return dirname(realPath(path)) === join(realPath(mainCheckout), '.claude', 'worktrees');
+  return dirname(realPath(path)) === realPath(join(mainCheckout, '.claude', 'worktrees'));
 }
 
 function sessionKey(input: unknown): string | null {
@@ -45,24 +58,38 @@ function sessionKey(input: unknown): string | null {
   return typeof key === 'string' && key ? key.replace(/[^A-Za-z0-9._-]/gu, '_') : null;
 }
 
-function cwdOf(input: unknown): string {
+/**
+ * 比べる対象のリポジトリ。Claude Code は CLAUDE_PROJECT_DIR に主チェックアウトを入れるので、
+ * cwd が git の外に移っていても同じリポジトリを見られる。無いときは hook 入力の cwd から解く。
+ */
+function repositoryOf(input: unknown): string {
+  if (process.env.CLAUDE_PROJECT_DIR) return process.env.CLAUDE_PROJECT_DIR;
   return isRecord(input) && typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
 }
 
 async function baselinePath(input: unknown): Promise<string | null> {
   const key = sessionKey(input);
   if (key === null) return null;
-  const common = await gitCommonDir(cwdOf(input));
+  const common = await gitCommonDir(repositoryOf(input));
   return common === null ? null : join(common, 'claude-hooks', 'worktree-baseline', `${key}.json`);
 }
 
-async function readBaseline(path: string): Promise<string[] | null> {
+async function readBaseline(path: string): Promise<Baseline | null> {
   try {
     const value: unknown = JSON.parse(await readFile(path, 'utf8'));
-    return Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? value : null;
+    if (!isRecord(value) || !Array.isArray(value.known)) return null;
+    return { known: value.known.filter((entry): entry is string => typeof entry === 'string') };
   } catch {
     return null;
   }
+}
+
+/** 途中まで書いたファイルを読まれないよう、別名に書いてから置き換える。 */
+async function writeBaseline(path: string, baseline: Baseline): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, JSON.stringify(baseline));
+  await rename(temporary, path);
 }
 
 async function pruneOldBaselines(directory: string): Promise<void> {
@@ -75,43 +102,50 @@ async function pruneOldBaselines(directory: string): Promise<void> {
   }
 }
 
-/** セッションの基準がまだ無ければ、今ある worktree を基準として記録する（Bash の前に呼ぶ）。 */
+/**
+ * Bash の前に呼ぶ。セッションの基準が無ければ今ある worktree を基準として記録し、あれば更新時刻だけ進める。
+ * 基準は Bash の前にしか作らない（後で作ると、そのコマンドが外に作ったものまで基準に入ってしまう）。
+ */
 export async function recordWorktreeBaseline(input: unknown): Promise<void> {
   const path = await baselinePath(input);
-  if (path === null || (await readBaseline(path)) !== null) return;
-  const worktrees = await listWorktrees(cwdOf(input));
+  if (path === null) return;
+  if ((await readBaseline(path)) !== null) {
+    const now = new Date();
+    await utimes(path, now, now).catch(() => undefined);
+    return;
+  }
+  const worktrees = await listWorktrees(repositoryOf(input));
   if (worktrees === null) return;
-  await mkdir(dirname(path), { recursive: true });
+  await writeBaseline(path, { known: worktrees });
   await pruneOldBaselines(dirname(path));
-  await writeFile(path, JSON.stringify(worktrees));
 }
 
 /**
- * 基準より後に増えた worktree のうち、`.claude/worktrees/<name>` の外にあるもの。
- * 直すまで毎回返す（失敗したコマンドの後に作られたものも、次の Bash の後で見つかる）。
+ * Bash の後に呼ぶ。基準より後に増えた worktree のうち `.claude/worktrees/<name>` の外にあるものを返し、
+ * 知らせ済みとして記録する（同じ worktree は一度だけ知らせる）。基準が無ければ何も返さない。
  */
 export async function strayWorktrees(input: unknown): Promise<{ main: string; stray: string[] } | null> {
   const path = await baselinePath(input);
   if (path === null) return null;
   const baseline = await readBaseline(path);
-  if (baseline === null) {
-    await recordWorktreeBaseline(input);
-    return null;
-  }
-  const worktrees = await listWorktrees(cwdOf(input));
+  if (baseline === null) return null;
+  const worktrees = await listWorktrees(repositoryOf(input));
   const main = worktrees?.[0];
   if (worktrees === null || main === undefined) return null;
-  const known = new Set(baseline);
-  const stray = worktrees.slice(1).filter((worktree) => !known.has(worktree) && !isPlacedWorktree(worktree, main));
-  return stray.length > 0 ? { main, stray } : null;
+  const known = new Set(baseline.known);
+  const stray = worktrees
+    .slice(1)
+    .filter((worktree) => !known.has(worktree) && !isPlacedWorktree(worktree, main));
+  if (stray.length === 0) return null;
+  await writeBaseline(path, { known: [...baseline.known, ...stray] });
+  return { main, stray };
 }
 
 export function strayWorktreeMessage({ main, stray }: { main: string; stray: readonly string[] }): string {
   const placed = join(main, '.claude', 'worktrees', '<name>');
   return [
-    `worktree が ${placed} の外に作られています。次のどちらかで直してください（直すまで Bash のたびに知らせます）。`,
-    ...stray.map(
-      (path) => `- ${path}\n  移す: git worktree move '${path}' '${placed}'\n  消す: git worktree remove '${path}'`,
-    ),
+    `worktree が ${placed} の外に作られました。このセッションで作ったものなら、${placed} へ移してください。`,
+    '作った覚えがなければ、人や別の作業が作ったものかもしれないので、消さずにユーザーに確認してください。',
+    ...stray.map((path) => `- ${path}\n  移す: git worktree move '${path}' '${placed}'`),
   ].join('\n');
 }

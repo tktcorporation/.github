@@ -15,8 +15,18 @@ import { Glob } from 'bun';
 import { join } from 'node:path';
 import { projectDirectory } from './hook-utils.ts';
 
-export async function runProjectPostHooks(directory: string, stdinText?: string): Promise<void> {
-  const text = stdinText ?? (await Bun.stdin.text());
+export async function runProjectPostHooks(directory: string): Promise<void> {
+  const notes = await projectPostNotes(directory, await Bun.stdin.text());
+  if (notes.length > 0)
+    console.log(
+      JSON.stringify({
+        hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n\n') },
+      }),
+    );
+}
+
+/** `.claude/hooks/project/<directory>/` のフックを走らせ、返ってきた additionalContext を集める。 */
+export async function projectPostNotes(directory: string, text: string): Promise<string[]> {
   const root = await projectDirectory();
   const notes: string[] = [];
   // `.claude/` 配下を辿るため dot: true が必要（Bun 1.2 系の Glob は既定で dotdir をスキップする）
@@ -44,10 +54,5 @@ export async function runProjectPostHooks(directory: string, stdinText?: string)
       // 契約外の出力は無視する
     }
   }
-  if (notes.length > 0)
-    console.log(
-      JSON.stringify({
-        hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n\n') },
-      }),
-    );
+  return notes;
 }

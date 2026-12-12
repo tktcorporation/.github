@@ -599,7 +599,7 @@ export function gitTarget(command: SimpleCommand): GitTarget {
 
 /**
  * `git worktree add` の引数（`add` より後ろ）から作成先（最初の位置引数）を読む。
- * 値を取るのは `-b`・`-B`・`--reason` だけで、ほかのオプションは値を取らない（git 2.43 の builtin/worktree.c）。
+ * 値を取るのは `-b`・`-B`・`--reason`（とその前置き）だけで、ほかのオプションは値を取らない（git 2.43 の builtin/worktree.c）。
  * 動的な語などで読めないときは undefined を返す。これは案内のための読み取りで、置き場所の保証は
  * 実行後に git の状態で確かめる（worktree-placement.ts）。
  */
@@ -608,7 +608,8 @@ export function worktreeAddDestination(args: readonly ShellWord[]): string | und
     const value = wordValue(args[index]);
     if (value === undefined) return undefined;
     if (value === '--' || value === '--end-of-options') return wordValue(args[index + 1]);
-    if (value === '-b' || value === '-B' || value === '--reason') {
+    // 値を取るのは -b・-B（短いオプションのまとまりの最後でもよい）と --reason（git が受け付ける前置きの --rea 以上）
+    if (/^-[^-]*[bB]$/u.test(value) || (value.length >= 5 && '--reason'.startsWith(value))) {
       index++;
       continue;
     }

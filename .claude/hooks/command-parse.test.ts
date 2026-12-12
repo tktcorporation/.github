@@ -39,6 +39,8 @@ describe('worktreeAddDestination', () => {
     );
     expect(destination('git worktree add --detach .claude/worktrees/d HEAD~1')).toBe('.claude/worktrees/d');
     expect(destination('git worktree add -- -odd')).toBe('-odd');
+    expect(destination('git worktree add --lock --reas wip .claude/worktrees/t')).toBe('.claude/worktrees/t');
+    expect(destination('git worktree add -fb t .claude/worktrees/t')).toBe('.claude/worktrees/t');
   });
 
   test('読めない書き方は undefined にする（実行後の確認に任せる）', () => {
