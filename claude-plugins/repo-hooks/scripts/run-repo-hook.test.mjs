@@ -457,7 +457,7 @@ describe('decide', () => {
     const relayed = decide({ input: stopInput(other), matcher: '', onFailure: '', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' } });
     assert.deepEqual(relayed, { run: { root: other, cwd: other } });
   });
-  test('root の中に置いただけの別のクローン（サブモジュールでない）が cwd なら、root の最上位で動かす', () => {
+  test('cwd のクローンが対象にならなければ親で動かさず、親の作業ツリーにあるファイルのパスなら親の最上位で動かす', () => {
     const { repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command('w') }] } });
     const clone = join(repo, 'vendor', 'x');
     mkdirSync(join(repo, 'vendor'));
@@ -465,6 +465,8 @@ describe('decide', () => {
     gitIn(clone, 'remote', 'add', 'origin', 'https://github.com/someone/x');
     const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: clone, tool_input: { file_path: join(repo, 'a.txt') } };
     assert.deepEqual(decide({ input, matcher: 'Write', onFailure: '', command: 'w', env }), { run: { root: repo, cwd: repo } });
+    const { file_path: _, ...noPath } = input.tool_input;
+    assert.ok(decide({ input: { ...input, tool_input: noPath }, matcher: 'Write', onFailure: '', command: 'w', env }).nothing);
   });
   test('cwd が消えていれば、対象の最上位で動かす', () => {
     const { repo } = workspace({ hooks: { Stop: [command('gate')] } });
