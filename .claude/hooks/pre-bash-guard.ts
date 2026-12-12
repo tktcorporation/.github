@@ -34,7 +34,7 @@ import { dirtyFiles } from './foreign-changes.ts';
 import { isRecord, ownershipFingerprint, projectDirectory, readEditedFiles } from './hook-utils.ts';
 import { prCreateInvocation } from './pr-create-command.ts';
 import { bashPrCreateDenyReason } from './pr-review-gate.ts';
-import { recordWorktreeBaseline } from './worktree-placement.ts';
+import { isPlacedWorktree, listWorktrees, recordWorktreeBaseline } from './worktree-placement.ts';
 
 const text = await Bun.stdin.text();
 let input: { session_id?: string; cwd?: string; tool_input?: { command?: string } };
@@ -330,10 +330,15 @@ for (const entry of commands) {
   if (!entry.direct || entry.name !== 'git') continue;
   const target = gitTarget(entry);
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
-  // 字面で作成先が外と分かるときだけ先に止める。読めない書き方は通し、実行後に post-bash-guard が git の状態で確かめる
+  // 字面で作成先が外と分かるときだけ先に止める。読めない書き方（動的な語、場所の分からない cd など）は通し、
+  // 実行後に post-bash-guard が git の状態で確かめる
   const destination = worktreeAddDestination(target.args.slice(1));
-  if (destination !== undefined && !/(?:^|\/)\.claude\/worktrees\/[^/]/u.test(destination))
-    block('worktreeは.claude/worktrees/<name> に作成してください（例: git worktree add -b <branch> .claude/worktrees/<name>）。');
+  if (destination === undefined || target.directory.kind !== 'known') continue;
+  const main = (await listWorktrees(target.directory.path))?.[0];
+  if (main !== undefined && !isPlacedWorktree(resolve(target.directory.path, destination), main))
+    block(
+      `worktreeは ${join(main, '.claude', 'worktrees', '<name>')} に作成してください（例: git worktree add -b <branch> '${join(main, '.claude', 'worktrees')}/<name>'）。`,
+    );
 }
 const REVERT_SUBCOMMANDS = new Set([
   'restore',

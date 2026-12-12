@@ -31,6 +31,17 @@ describe('strayWorktrees', () => {
     expect(await strayWorktrees(input())).toBeNull();
   });
 
+  test('消して同じ場所に作り直したものは、基準にあったものでも知らせ済みでも返す', async () => {
+    await $`git -C ${repo} worktree add -q ${join(root, 'human')}`.quiet();
+    await recordWorktreeBaseline(input());
+    await $`git -C ${repo} worktree add -q ${join(root, 'out')}`.quiet();
+    expect((await strayWorktrees(input()))?.stray.length).toBe(1);
+    await $`git -C ${repo} worktree remove ${join(root, 'out')} && git -C ${repo} worktree remove ${join(root, 'human')}`.quiet();
+    expect(await strayWorktrees(input())).toBeNull();
+    await $`git -C ${repo} worktree add -q -b again ${join(root, 'out')} && git -C ${repo} worktree add -q -b h ${join(root, 'human')}`.quiet();
+    expect((await strayWorktrees(input()))?.stray.length).toBe(2);
+  });
+
   test('.claude/worktrees/<name> に作ったものは返さない', async () => {
     await recordWorktreeBaseline(input());
     await $`git -C ${repo} worktree add -q -b t .claude/worktrees/t`.quiet();

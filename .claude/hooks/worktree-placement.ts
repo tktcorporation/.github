@@ -132,13 +132,15 @@ export async function strayWorktrees(input: unknown): Promise<{ main: string; st
   const worktrees = await listWorktrees(repositoryOf(input));
   const main = worktrees?.[0];
   if (worktrees === null || main === undefined) return null;
-  const known = new Set(baseline.known);
+  // 消えた worktree は known から外す（同じ場所に作り直したものは新しく増えたものとして見る）
+  const current = new Set(worktrees);
+  const known = baseline.known.filter((worktree) => current.has(worktree));
   const stray = worktrees
     .slice(1)
-    .filter((worktree) => !known.has(worktree) && !isPlacedWorktree(worktree, main));
-  if (stray.length === 0) return null;
-  await writeBaseline(path, { known: [...baseline.known, ...stray] });
-  return { main, stray };
+    .filter((worktree) => !known.includes(worktree) && !isPlacedWorktree(worktree, main));
+  if (stray.length > 0 || known.length !== baseline.known.length)
+    await writeBaseline(path, { known: [...known, ...stray] });
+  return stray.length > 0 ? { main, stray } : null;
 }
 
 export function strayWorktreeMessage({ main, stray }: { main: string; stray: readonly string[] }): string {

@@ -40,6 +40,7 @@ describe('worktreeAddDestination', () => {
     expect(destination('git worktree add --detach .claude/worktrees/d HEAD~1')).toBe('.claude/worktrees/d');
     expect(destination('git worktree add -- -odd')).toBe('-odd');
     expect(destination('git worktree add --lock --reas wip .claude/worktrees/t')).toBe('.claude/worktrees/t');
+    expect(destination('git worktree add --lock --r wip .claude/worktrees/t')).toBe('.claude/worktrees/t');
     expect(destination('git worktree add -fb t .claude/worktrees/t')).toBe('.claude/worktrees/t');
     expect(destination('git worktree add -bweb .claude/worktrees/web HEAD')).toBe('.claude/worktrees/web');
     expect(destination('git worktree add -fBjob .claude/worktrees/j')).toBe('.claude/worktrees/j');

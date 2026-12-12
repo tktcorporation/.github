@@ -608,10 +608,10 @@ export function worktreeAddDestination(args: readonly ShellWord[]): string | und
     const value = wordValue(args[index]);
     if (value === undefined) return undefined;
     if (value === '--' || value === '--end-of-options') return wordValue(args[index + 1]);
-    // 値を取るのは -b・-B と --reason（git が受け付ける前置きの --rea 以上）。短いオプションのまとまりでは
+    // 値を取るのは -b・-B と --reason（git が受け付ける前置きの --r 以上。2.48 からは --relative-paths と紛れる --re までは git が拒む）。短いオプションのまとまりでは
     // 最初の b/B が残りを値として取るので、それがまとまりの最後のときだけ次の語が値になる（-fb t は値 t、-bweb は値 web）
     const shortValue = /^-[^-]/u.test(value) ? value.slice(1).search(/[bB]/u) : -1;
-    if (shortValue === value.length - 2 || (value.length >= 5 && '--reason'.startsWith(value))) {
+    if (shortValue === value.length - 2 || (value.length >= 3 && '--reason'.startsWith(value))) {
       index++;
       continue;
     }
