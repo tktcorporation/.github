@@ -219,21 +219,47 @@ describe('judgeCheckpoint', () => {
     });
   });
 
-  test('停滞時は診断結果と方針についてユーザーに相談するまで受理しない', () => {
-    expect(judgeCheckpoint(rounds(5, 8, 6), 'continue', note, head)).toMatchObject({
-      rejection: { kind: 'must_ask', reason: { kind: 'stalled' } },
+  test('停滞時は方針を変えずに続ける continue を受理しない', () => {
+    expect(judgeCheckpoint(rounds(5, 8, 6), 'continue', note, head, 'ask')).toMatchObject({
+      rejection: { kind: 'must_rethink', reason: { kind: 'stalled' } },
     });
-    expect(judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head)).toMatchObject({
-      rejection: { kind: 'must_ask', reason: { kind: 'stalled' } },
-    });
-    expect(judgeCheckpoint(rounds(5, 8, 6), ASKED, note, head).kind).toBe('accept');
   });
 
-  test('長期化時は停滞もしていても asked 以外を拒否する', () => {
-    const entries = [...rounds(9, 7, 5), checkpoint, ...rounds(4, 3, 3)];
-    expect(judgeCheckpoint(entries, 'replan', note, head)).toMatchObject({
-      rejection: { kind: 'must_ask', reason: { kind: 'long' } },
+  test('停滞時の asked と replan は見直しの記録が無ければ受理しない', () => {
+    expect(judgeCheckpoint(rounds(5, 8, 6), ASKED, note, head)).toMatchObject({
+      rejection: { kind: 'needs_deliberation', decision: ASKED },
     });
+    expect(judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head)).toMatchObject({
+      rejection: { kind: 'needs_deliberation', decision: 'replan' },
+    });
+  });
+
+  test('停滞時は見直しの結論に従う: ask なら asked、proceed なら replan だけを受理する', () => {
+    expect(judgeCheckpoint(rounds(5, 8, 6), ASKED, note, head, 'ask').kind).toBe('accept');
+    expect(judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head, 'proceed').kind).toBe('accept');
+    expect(judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head, 'ask')).toMatchObject({
+      rejection: { kind: 'outcome_mismatch', outcome: 'ask' },
+    });
+    expect(judgeCheckpoint(rounds(5, 8, 6), ASKED, note, head, 'proceed')).toMatchObject({
+      rejection: { kind: 'outcome_mismatch', outcome: 'proceed' },
+    });
+  });
+
+  test('長期化時も continue を拒否し、見直しの結論で replan を受理する', () => {
+    const entries = [...rounds(9, 7, 5), checkpoint, ...rounds(4, 3, 3)];
+    expect(judgeCheckpoint(entries, 'continue', note, head)).toMatchObject({
+      rejection: { kind: 'must_rethink', reason: { kind: 'long' } },
+    });
+    expect(judgeCheckpoint(entries, 'replan', note, head, 'proceed').kind).toBe('accept');
+  });
+
+  test('定期の振り返りでも asked は見直しの記録を要し、replan と continue は要らない', () => {
+    expect(judgeCheckpoint(rounds(8, 6, 4), ASKED, note, head)).toMatchObject({
+      rejection: { kind: 'needs_deliberation' },
+    });
+    expect(judgeCheckpoint(rounds(8, 6, 4), ASKED, note, head, 'ask').kind).toBe('accept');
+    expect(judgeCheckpoint(rounds(8, 6, 4), 'replan', note, head).kind).toBe('accept');
+    expect(judgeCheckpoint(rounds(8, 6, 4), 'continue', note, head).kind).toBe('accept');
   });
 
   test('診断メモは 30 文字から受理し、29 文字は拒否する', () => {

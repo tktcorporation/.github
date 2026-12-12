@@ -318,28 +318,60 @@ export function judgeRound(entries: Entry[], round: Round): RoundVerdict {
 
 export type CheckpointRejection =
   | { kind: 'not_due'; counts: number[] }
-  | { kind: 'must_ask'; reason: CheckpointReason; counts: number[] }
+  /** 停滞・長期化しているのに、方針を変えずに続けようとした。 */
+  | { kind: 'must_rethink'; reason: CheckpointReason; counts: number[] }
+  /** ユーザーに聞く前、または停滞・長期化で方針を変える前に、見直しの記録が要る。 */
+  | { kind: 'needs_deliberation'; decision: CheckpointDecision }
+  /** 見直しの記録の結論（聞く・進める）と、記録しようとした決定が合わない。 */
+  | { kind: 'outcome_mismatch'; outcome: DeliberationOutcome; decision: CheckpointDecision }
   | { kind: 'note_too_short' };
 export type CheckpointVerdict =
   /** entries は追記後の全記録、entry は追記した振り返り。 */
   | { kind: 'accept'; entries: Entry[]; entry: Entry }
   | { kind: 'reject'; rejection: CheckpointRejection };
 
+/**
+ * 見直しの記録（rethink-before-asking スキル、deliberation.ts が検査する）の結論。
+ * ask はユーザーに聞く、proceed は推奨案で進めて報告する。記録が無い・検査に通らないときは null。
+ */
+export type DeliberationOutcome = 'ask' | 'proceed';
+
+/**
+ * 停滞・長期化（reason あり）では、方針を変えずに続ける continue を受理しない。その代わり、
+ * 見直しを済ませたうえで、ユーザーに聞いた（asked）か、聞かずに進めてよい条件を満たす推奨案へ
+ * 方針を変えた（replan）かを記録する。どちらにするかは見直しの記録の結論に従う。
+ * asked は、振り返りの時期や理由に関係なく、見直しの記録を要する。選択肢を出す前に作業側で
+ * 前例と設計を見直しておく、という本人の方針（TKT-313）を、記録の形で確かめるため。
+ */
 export function judgeCheckpoint(
   entries: Entry[],
   decision: CheckpointDecision,
   note: string,
   sha: string,
+  deliberation: DeliberationOutcome | null = null,
 ): CheckpointVerdict {
   const state = checkpointState(entries);
   if (state.status === 'clear') {
     return { kind: 'reject', rejection: { kind: 'not_due', counts: state.counts } };
   }
-  if (state.reason !== null && decision !== ASKED) {
+  if (state.reason !== null && decision === 'continue') {
     return {
       kind: 'reject',
-      rejection: { kind: 'must_ask', reason: state.reason, counts: state.counts },
+      rejection: { kind: 'must_rethink', reason: state.reason, counts: state.counts },
     };
+  }
+  const needsDeliberation = decision === ASKED || (state.reason !== null && decision === 'replan');
+  if (needsDeliberation) {
+    if (deliberation === null) {
+      return { kind: 'reject', rejection: { kind: 'needs_deliberation', decision } };
+    }
+    const expected: CheckpointDecision = deliberation === 'ask' ? ASKED : 'replan';
+    if (decision !== expected) {
+      return {
+        kind: 'reject',
+        rejection: { kind: 'outcome_mismatch', outcome: deliberation, decision },
+      };
+    }
   }
   const text = normalizeNote(note);
   if (text.length < MIN_NOTE_LENGTH) {
