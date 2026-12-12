@@ -62,6 +62,13 @@ describe('resolveRepoRoots', () => {
     assert.equal(resolveRepoRoot({ cwd: home, tool_input: { command: `git -C ${repo} push` } }), null);
     assert.equal(resolveRepoRoot({ cwd: home, tool_input: { owner: 'tktcorporation', repo: 'sample' } }), null);
   });
+  test('パスの .. を畳んでから決める', () => {
+    const { home, repo } = workspace();
+    const other = addRepo(home, 'other');
+    for (const file_path of [`${repo}/.git/../../other/x.ts`, `${repo}/missing/../../other/x.ts`]) {
+      assert.equal(resolveRepoRoot({ cwd: '/', tool_input: { file_path } }), other);
+    }
+  });
   test('cwd がリポジトリの外なら、ファイルのツールが触るパスのリポジトリを使う', () => {
     const { home, repo } = workspace();
     assert.equal(resolveRepoRoot({ cwd: '/', tool_input: { file_path: join(repo, 'new', 'file.ts') } }), repo);

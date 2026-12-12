@@ -92,7 +92,7 @@ function readStdin() {
  * 子へ渡す入力。Claude Code 自身がリポジトリの hooks を動かすときは cwd がリポジトリの中なので、ファイルのパスで
  * リポジトリを決めたときは、入力の cwd も実行する作業ディレクトリにそろえる（配布する hook は入力の cwd から作業ツリーを決める）。
  */
-export function inputForChild(input, raw, cwd) {
+function inputForChild(input, raw, cwd) {
   if (input?.cwd === cwd) return raw;
   return Buffer.from(JSON.stringify({ ...input, cwd }));
 }

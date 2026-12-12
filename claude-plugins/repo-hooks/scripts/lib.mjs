@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 import { say } from './message.mjs';
 
@@ -41,9 +41,11 @@ function existingDirectory(path) {
  */
 function toplevelOf(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return null;
-  const parts = path.split(sep);
+  // `..` を先に畳む。字面のまま .git を探したり祖先をたどったりすると、`a/.git/../../b/x` が a に当たる。
+  const normalized = resolve(path);
+  const parts = normalized.split(sep);
   const inGitDir = parts.indexOf('.git');
-  const dir = existingDirectory(inGitDir > 0 ? parts.slice(0, inGitDir).join(sep) || sep : path);
+  const dir = existingDirectory(inGitDir > 0 ? parts.slice(0, inGitDir).join(sep) || sep : normalized);
   return dir ? git(dir, ['rev-parse', '--show-toplevel']) : null;
 }
 
@@ -99,7 +101,7 @@ export function unreadableRepoPaths(input) {
   for (const path of [input?.cwd, toolInput.file_path, toolInput.notebook_path, toolInput.path]) {
     if (typeof path !== 'string' || !isAbsolute(path)) continue;
     // symlink 越しのパスは、字面の祖先と実パスの祖先が違う（サブモジュールの親が実パスの側にだけある）ので、両方をたどる。
-    const start = existingDirectory(path);
+    const start = existingDirectory(resolve(path));
     for (let current of new Set([start, start && realpathOrNull(start)])) {
       while (current) {
         // 対象は --show-toplevel で決めるので、同じ問いで確かめる。core.bare や core.worktree で作業ツリーが別の場所を
