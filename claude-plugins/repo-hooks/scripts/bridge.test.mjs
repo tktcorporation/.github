@@ -207,6 +207,8 @@ describe('ownerOfRemote / isAllowedRepo', () => {
     }
     assert.equal(ownerOfRemote('http://local_proxy@127.0.0.1:4040/git/github.com/tktcorporation/sample'), 'tktcorporation');
     assert.equal(repoOfRemote('https://gitlab.com/tktcorporation/sample'), null);
+    // git が FETCH_HEAD に書く、ユーザー名の無い scp の書き方
+    assert.equal(repoOfRemote('github.com:TKTcorporation/Sample.git'), 'tktcorporation/sample');
   });
   test('origin だけを見る（upstream が許可した owner でも、origin が別なら実行しない）', () => {
     const { repo } = workspace({ remote: 'https://github.com/someone-else/sample' });
@@ -278,6 +280,12 @@ describe('selectEntries', () => {
     assert.deepEqual(run.map((e) => e.onFailure), [undefined, 'block']);
     const { skipped } = selectEntries({ Stop: [{ hooks: [{ type: 'mcp_tool', server: 's', tool: 't', onFailure: 'block' }] }] }, { hook_event_name: 'Stop' });
     assert.equal(skipped[0].entry.onFailure, 'block');
+  });
+  test('if だけが違う同じ command は、if の無い方を残したまま if の方も飛ばした hook として返す', () => {
+    const hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'gate' }, { type: 'command', command: 'gate', if: 'Bash(git push *)' }] }] };
+    const { run, skipped } = selectEntries(hooks, { hook_event_name: 'PreToolUse', tool_name: 'Bash' });
+    assert.equal(run.length, 1);
+    assert.equal(skipped.length, 1);
   });
   test('if と PowerShell の hook は評価できないので、飛ばして理由を返す', () => {
     const picked = selectEntries(
@@ -376,6 +384,32 @@ describe('planEvent', () => {
     const { home, repo } = workspace();
     writeFileSync(join(repo, '.claude', 'settings.json'), '{ broken');
     assert.match(planEvent({ hook_event_name: 'Stop', cwd: home }, {}).notices[0], /could not read/);
+    writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'http', url: 'https://example.com' }] }] } }));
+    assert.match(planEvent({ hook_event_name: 'Stop', cwd: home }, {}).notices[0], /repo hook skipped \(http hooks are not supported/);
+  });
+  test('cwd がリポジトリの外で、1 つの呼び出しが hook を持つ複数のリポジトリを触るなら、ツールを止める', () => {
+    const gate = { PreToolUse: [{ matcher: 'Bash', ...command('gate') }] };
+    const { home, repo } = workspace({ hooks: gate });
+    const other = join(home, 'other');
+    mkdirSync(join(other, '.claude'), { recursive: true });
+    execFileSync('git', ['init', '-q', other]);
+    execFileSync('git', ['-C', other, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/other']);
+    writeFileSync(join(other, '.claude', 'settings.json'), JSON.stringify({ hooks: gate }));
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: `git -C ${repo} log -1; cd ${other} && gh pr create` } };
+    const plan = planEvent(input, {});
+    assert.equal(plan.skip, 'ambiguous');
+    assert.deepEqual(plan.plain, []);
+    const output = JSON.parse(restOutput(plan, {}, {})).hookSpecificOutput;
+    assert.equal(output.permissionDecision, 'deny');
+    assert.match(output.permissionDecisionReason, /several repositories/);
+    // 片方にしかこのイベントの hook が無ければ、そちらを動かす
+    writeFileSync(join(other, '.claude', 'settings.json'), '{}');
+    const single = planEvent(input, {});
+    assert.equal(single.root, repo);
+    assert.equal(single.plain.length, 1);
+    // cwd がリポジトリの中なら、そのリポジトリだけを使う
+    writeFileSync(join(other, '.claude', 'settings.json'), JSON.stringify({ hooks: gate }));
+    assert.equal(planEvent({ ...input, cwd: repo }, {}).root, repo);
   });
 });
 
@@ -490,6 +524,14 @@ describe('untrustedReason', () => {
     // 当たらないツールは止めない
     assert.deepEqual(planEvent({ hook_event_name: 'PreToolUse', tool_name: 'Read', cwd: home }, {}).unrun, []);
   });
+  test('信用しないリポジトリでも、async の hook は onFailure:block でも止める理由にしない', () => {
+    const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'mcp__.*', ...command('watch', { onFailure: 'block', async: true }) }] } });
+    commit(repo, 'base');
+    gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
+    const plan = planEvent({ hook_event_name: 'PreToolUse', tool_name: 'mcp__github__create_pull_request', cwd: home }, {});
+    assert.equal(plan.skip, 'untrusted');
+    assert.deepEqual(plan.unrun, []);
+  });
 });
 
 describe('restOutput', () => {
@@ -521,6 +563,9 @@ describe('stripAsBashOutput', () => {
     assert.deepEqual(JSON.parse(stripAsBashOutput(JSON.stringify(allow))), { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'c' } });
     const deny = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'no' } };
     assert.deepEqual(JSON.parse(stripAsBashOutput(JSON.stringify(deny))), deny);
+    // 古い書き方の decision: "approve" も許可なので除く
+    assert.deepEqual(JSON.parse(stripAsBashOutput(JSON.stringify({ decision: 'approve', reason: 'ok', systemMessage: 'm' }))), { systemMessage: 'm' });
+    assert.deepEqual(JSON.parse(stripAsBashOutput(JSON.stringify({ decision: 'block', reason: 'no' }))), { decision: 'block', reason: 'no' });
     const permit = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow', updatedInput: {} } } };
     assert.deepEqual(JSON.parse(stripAsBashOutput(JSON.stringify(permit))), { hookSpecificOutput: { hookEventName: 'PermissionRequest' } });
     assert.equal(stripAsBashOutput('plain text'), 'plain text');
@@ -603,14 +648,18 @@ describe('枠（CLI として子プロセスを実際に走らせる）', () => 
     // シェルを通らないので $HOME は展開されず、${CLAUDE_PROJECT_DIR} は中継が置き換える
     assert.equal(run.stdout, `$HOME ${repo}`);
   });
-  test('async の hook は残りの枠が起動だけし、大きな入力でも待たない', () => {
-    const { home } = workspace({ hooks: { PostToolUse: [command('sleep 8', { async: true })] } });
+  test('async の hook は残りの枠が起動だけし、大きな入力でも待たない', async () => {
+    const { home } = workspace({ hooks: { PostToolUse: [command('touch started; sleep 8', { async: true })] } });
     const started = Date.now();
     const input = { hook_event_name: 'PostToolUse', tool_name: 'Read', cwd: home, tool_response: 'x'.repeat(300_000) };
     assert.equal(slot(['plain', '0'], input).stdout, '');
     const run = slot(['rest'], input, { CLAUDE_PROJECT_DIR: home });
     assert.equal(run.status, 0);
     assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms`);
+    // 起動はしている（hook はリポジトリの最上位で動く）
+    const marker = join(home, 'sample', 'started');
+    for (let i = 0; i < 40 && !existsSync(marker); i += 1) await new Promise((done) => setTimeout(done, 50));
+    assert.ok(existsSync(marker));
   });
   test('枠が SIGTERM で止められたら、子のプロセスグループも止める', async () => {
     const { home } = workspace({ hooks: { SessionStart: [command('sleep 30 & echo $! > child.pid; wait')] } });

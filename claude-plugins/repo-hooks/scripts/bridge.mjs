@@ -133,11 +133,7 @@ function hasRepoSettings(root) {
 
 /** シェルの 1 語（引用符つきも可）。 */
 const WORD = String.raw`(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))`;
-/** コマンドの先頭に付く、行き先を変えない語（サブシェルの括弧・環境変数の代入・よく使うラッパー）。 */
-const PREFIX = String.raw`^\s*(?:\(\s*)*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:(?:env|command|exec|nice|nohup|timeout\s+(?:-\S+\s+)*\S+)\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)*`;
-const LEADING_CD = new RegExp(String.raw`${PREFIX}cd\s+${WORD}`);
-const GIT_DASH_C = new RegExp(String.raw`${PREFIX}git\s+-C\s+${WORD}`);
-/** コマンドのどこかにある cd・git -C。cwd から対象が決まらないときだけ使う。 */
+/** コマンドのどこかにある cd・git -C。cwd がリポジトリの外のときだけ使う。 */
 const ANY_TARGET = new RegExp(String.raw`(?:^|[\s;&|(])(?:cd|git\s+-C)\s+${WORD}`, 'g');
 
 /**
@@ -156,51 +152,52 @@ function shellPath(match, cwd, home) {
   return typeof cwd === 'string' && isAbsolute(cwd) ? resolve(cwd, path) : null;
 }
 
+/** パスを含むリポジトリのうち、設定を持ち許可した owner のもの（サブモジュールなら親をたどる）。 */
+function settingsRootOf(path, owners) {
+  const root = toplevelOf(path);
+  return root ? settingsRootFrom(root, owners) : null;
+}
+
 /**
- * イベントの対象になるリポジトリの最上位ディレクトリを決める。入力の cwd、ツールが触るパス、Bash の先頭の cd・git -C の
- * 行き先の順に見て、最初に設定を持つ許可した owner の git リポジトリに当たったものを使う。cwd がそうしたリポジトリの中なら、
- * 別のリポジトリを触るときも cwd のリポジトリの hooks を動かす（Claude Code もセッションのディレクトリの設定で動く）。
- * 先頭以外の cd・git -C は見ない（無害な git -C を前に付けてゲートを外せないように）。
- * どれも git リポジトリでなければ、cwd の直下で設定を持ち許可した owner の git リポジトリがちょうど 1 つならそれを使う
- * （スレッドは /home/user で始まり、リポジトリはその直下に置かれるため）。
+ * イベントの対象になりうるリポジトリの最上位ディレクトリの一覧。どれも設定を持つ許可した owner の git リポジトリ。
+ * 入力の cwd がそうしたリポジトリの中なら、それだけを返す（別のリポジトリを触るときも、Claude Code と同じく
+ * セッションのディレクトリの設定で動かす）。cwd がリポジトリの外なら、ツールが触るパスと、Bash のコマンドの中の
+ * すべての cd・git -C の行き先（相対パス・~・$HOME も解決する）から集める。どれも無ければ、cwd の直下で
+ * 設定を持ち許可した owner の git リポジトリがちょうど 1 つならそれを返す（スレッドは /home/user で始まり、
+ * リポジトリはその直下に置かれるため）。
  */
-export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.env.HOME) {
+export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, home = process.env.HOME) {
+  const cwd = input?.cwd;
+  const fromCwd = settingsRootOf(cwd, owners);
+  if (fromCwd) return [fromCwd];
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
   const command = typeof toolInput.command === 'string' ? toolInput.command : '';
   const candidates = [
-    input?.cwd,
     toolInput.file_path,
     toolInput.notebook_path,
     toolInput.path,
-    shellPath(LEADING_CD.exec(command), input?.cwd, home),
-    shellPath(GIT_DASH_C.exec(command), input?.cwd, home),
+    ...[...command.matchAll(ANY_TARGET)].map((match) => shellPath(match, cwd, home)),
   ];
-  for (const candidate of candidates) {
-    const root = toplevelOf(candidate);
-    // サブモジュールが設定を持たなければ、設定を持つ親のリポジトリの hooks を使う。
-    const settingsRoot = root ? settingsRootFrom(root, owners) : null;
-    if (settingsRoot) return settingsRoot;
-  }
-  const cwd = input?.cwd;
-  if (typeof cwd !== 'string' || !isAbsolute(cwd) || !existsSync(cwd)) return null;
+  const roots = [...new Set(candidates.map((candidate) => settingsRootOf(candidate, owners)).filter(Boolean))];
+  if (roots.length > 0) return roots;
+  if (typeof cwd !== 'string' || !isAbsolute(cwd) || !existsSync(cwd)) return [];
   let children;
   try {
     children = readdirSync(cwd, { withFileTypes: true });
   } catch {
-    return null;
+    return [];
   }
   const repos = children
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
     .map((entry) => join(cwd, entry.name))
     .filter((dir) => existsSync(join(dir, '.git')) && hasRepoSettings(dir) && isAllowedRepo(dir, owners));
-  if (repos.length === 1) return git(repos[0], ['rev-parse', '--show-toplevel']) ?? repos[0];
-  // 決まらなければ、コマンドの途中の cd・git -C の行き先から探す（何も動かないよりは、名指しされたリポジトリの hooks を動かす）。
-  for (const match of command.matchAll(ANY_TARGET)) {
-    const root = toplevelOf(shellPath(match, cwd, home));
-    const settingsRoot = root ? settingsRootFrom(root, owners) : null;
-    if (settingsRoot) return settingsRoot;
-  }
-  return null;
+  return repos.length === 1 ? [git(repos[0], ['rev-parse', '--show-toplevel']) ?? repos[0]] : [];
+}
+
+/** 対象のリポジトリが 1 つに決まればそれを、決まらなければ null を返す。 */
+export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.env.HOME) {
+  const roots = resolveRepoRoots(input, owners, home);
+  return roots.length === 1 ? roots[0] : null;
 }
 
 /**
@@ -210,7 +207,8 @@ export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.e
 export function repoOfRemote(url) {
   if (typeof url !== 'string') return null;
   const tidy = (owner, repo) => (owner && repo ? `${owner}/${repo.replace(/\.git$/, '')}`.toLowerCase() : null);
-  const scp = /^[\w.-]+@github\.com:([^/]+)\/([^/]+?)\/?$/.exec(url.trim());
+  // scp の書き方。git は FETCH_HEAD にユーザー名を除いて書く（github.com:owner/repo）。
+  const scp = /^(?:[\w.-]+@)?github\.com:([^/]+)\/([^/]+?)\/?$/.exec(url.trim());
   if (scp) return tidy(scp[1], scp[2]);
   let parsed;
   try {
@@ -331,6 +329,7 @@ export function selectEntries(hooks, input) {
         entry.args ?? null,
         entry.shell ?? null,
         entry[AS_BASH] === true,
+        entry.if ?? null,
         entry.onFailure ?? null,
         entry.async ?? null,
         entry.asyncRewake ?? null,
@@ -525,17 +524,39 @@ export function planEvent(input, env = process.env) {
   const event = input?.hook_event_name;
   const empty = { event, root: null, plain: [], block: [], background: [], notices: [], unrun: [] };
   const owners = ownersFrom(env);
-  const root = resolveRepoRoot(input, owners, env.HOME ?? process.env.HOME);
-  if (!root) return { ...empty, skip: 'no-repo' };
-  if (!isAllowedRepo(root, owners)) return { ...empty, root, skip: 'not-allowed' };
-  if (nativeHooksActive(root, env.CLAUDE_PROJECT_DIR)) return { ...empty, root, skip: 'native' };
-  const readErrors = [];
-  const { run, skipped } = selectEntries(readHooks(root, readErrors), input);
-  if (run.length === 0 && skipped.length === 0 && readErrors.length === 0) return { ...empty, root, skip: 'no-entries' };
+  const roots = resolveRepoRoots(input, owners, env.HOME ?? process.env.HOME);
+  if (roots.length === 0) return { ...empty, skip: 'no-repo' };
+  // Claude Code 自身が読んでいるリポジトリと、このイベントに当たる hook の無いリポジトリは除く。
+  const live = roots
+    .filter((root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR))
+    .map((root) => {
+      const readErrors = [];
+      return { root, readErrors, ...selectEntries(readHooks(root, readErrors), input) };
+    })
+    .filter(({ run, skipped, readErrors }) => run.length > 0 || skipped.length > 0 || readErrors.length > 0);
+  if (live.length === 0) {
+    const nativeOnly = roots.every((root) => nativeHooksActive(root, env.CLAUDE_PROJECT_DIR));
+    return { ...empty, root: roots[0], skip: nativeOnly ? 'native' : 'no-entries' };
+  }
+  if (live.length > 1) {
+    // 1 つのコマンドが hook を持つ複数のリポジトリを触る。枠は 1 つのリポジトリの hook しか動かせないので、
+    // どれかを選ぶと残りのゲートが外れる。ツールのイベントでは止め、リポジトリごとに分けて実行してもらう。
+    const names = live.map(({ root }) => root).join(', ');
+    return {
+      ...empty,
+      root: live[0].root,
+      skip: 'ambiguous',
+      unrun: [`this call touches several repositories with hooks (${names}); run it separately in each repository`],
+    };
+  }
+  const [{ root, readErrors, run, skipped }] = live;
   const reason = untrustedReason(root);
   if (reason) {
     // 失敗したら止めるべき hook（onFailure: block）があれば、動かさないことも失敗として扱い、ツールのイベントでは止める。
-    const gates = [...run, ...skipped.map(({ entry }) => entry)].filter((entry) => entry.onFailure === 'block');
+    // async の hook には onFailure が効かない（Claude Code は止めない）ので除く。
+    const gates = [...run, ...skipped.map(({ entry }) => entry)].filter(
+      (entry) => entry.onFailure === 'block' && entry.async !== true && entry.asyncRewake !== true,
+    );
     return {
       ...empty,
       root,
@@ -563,7 +584,9 @@ export function planEvent(input, env = process.env) {
     // 動かせなかった hook のうち、失敗したら止めるべきもの（枠から溢れた hook と、飛ばした onFailure: block の hook）。
     unrun: [
       ...[...plain.slice(PLAIN_SLOTS), ...block.slice(BLOCK_SLOTS)].map((entry) => `no slot left: ${shortLabel(entry)}`),
-      ...skipped.filter(({ entry }) => entry.onFailure === 'block').map(({ entry, why }) => `${why}: ${shortLabel(entry)}`),
+      ...skipped
+        .filter(({ entry }) => entry.onFailure === 'block' && entry.async !== true && entry.asyncRewake !== true)
+        .map(({ entry, why }) => `${why}: ${shortLabel(entry)}`),
     ],
   };
 }
@@ -623,6 +646,11 @@ function startInBackground(entry, root, cwd, stdin) {
 export function stripAsBashOutput(text) {
   const parsed = classifyStdout(text);
   if (parsed.kind !== 'json') return text;
+  // 古い書き方の decision: "approve" も PreToolUse の許可になる。
+  if (parsed.value.decision === 'approve') {
+    delete parsed.value.decision;
+    delete parsed.value.reason;
+  }
   const hso = parsed.value.hookSpecificOutput;
   if (hso && typeof hso === 'object') {
     if (hso.permissionDecision === 'allow') {
