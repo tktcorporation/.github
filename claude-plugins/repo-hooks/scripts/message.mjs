@@ -6,10 +6,11 @@
 const MAX_VALUE_LENGTH = 120;
 /**
  * 文の見え方や区切りを崩す文字。制御文字（Cc）、見えない書式文字（Cf: 双方向の制御・ゼロ幅・タグ文字など）、
- * 私用領域（Co）、行と段落の区切り（Zl・Zp）、対にならないサロゲート（Cs）、コードの区切りになるバッククォート。
+ * 私用領域（Co）、行と段落の区切り（Zl・Zp）、対にならないサロゲート（Cs）、表示されない文字（異体字セレクタ・ハングルの
+ * フィラーなど Default_Ignorable_Code_Point）、コードの区切りになるバッククォート。
  * 引用（quote）と cd の例（cdCommand）が同じ集合を使う。
  */
-const UNSAFE = /[`\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu;
+const UNSAFE = /[`\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 
 /** 1 文字を \uXXXX で書く。BMP の外の文字はサロゲートの対で書く。 */
 const escapeChar = (char) =>
@@ -39,7 +40,8 @@ function quote(value) {
   if (value instanceof Message || typeof value === 'number') return String(value);
   const text = String(value);
   const short = text.length > MAX_VALUE_LENGTH ? `${text.slice(0, MAX_VALUE_LENGTH)}…` : text;
-  return JSON.stringify(short).replace(UNSAFE, escapeChar);
+  // 値の先頭の結合文字は、開きの引用符に重なって引用の区切りを見えにくくするので逃がす。
+  return JSON.stringify(short).replace(UNSAFE, escapeChar).replace(/^"(\p{M})/u, (_, mark) => `"${escapeChar(mark)}`);
 }
 
 /** 文を作るタグ。say`the branch ${branch} tracks ${merge}` */

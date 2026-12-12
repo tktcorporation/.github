@@ -106,6 +106,10 @@ describe('message.mjs', () => {
     assert.equal(String(say`${'a\u200bb\u007fc\ue000d'}`), '"a\\u200bb\\u007fc\\ue000d"');
     assert.equal(String(say`${'a\u{e0041}b'}`), '"a\\udb40\\udc41b"');
     for (const char of ['\u200b', '\u007f', '\ue000', '\u{e0041}']) assert.equal(cdCommand(`/w/a${char}b`), null, char);
+    // 表示されない異体字セレクタ・ハングルのフィラーも逃がし、値の先頭の結合文字は引用符に重ならないよう逃がす
+    assert.equal(String(say`${'a\ufe0fb\u{e0100}c\u3164d'}`), '"a\\ufe0fb\\udb40\\udd00c\\u3164d"');
+    assert.equal(String(say`${'\u0338x\u0301'}`), '"\\u0338x\u0301"');
+    assert.equal(cdCommand('/w/a\u3164b'), null);
     // 表示される文字はそのまま
     assert.equal(String(say`${'日本語 é 😀'}`), '"日本語 é 😀"');
   });

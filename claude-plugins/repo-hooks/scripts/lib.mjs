@@ -96,6 +96,24 @@ export function candidateRepoRoots(input, owners = DEFAULT_OWNERS) {
 }
 
 /**
+ * resolveRepoRoots が見る cwd とファイルのパスのうち、上のどこかに .git があるのに git が最上位を答えないもの
+ * （git が無い、safe.directory で拒まれる、設定が壊れているなど）。止める hook は、対象を決められないこれらを動かせなかったものとして扱う。
+ */
+export function unreadableRepoPaths(input) {
+  const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
+  return [input?.cwd, toolInput.file_path, toolInput.notebook_path, toolInput.path].filter((path) => {
+    if (typeof path !== 'string' || !isAbsolute(path)) return false;
+    let current = existingDirectory(path);
+    while (current) {
+      if (existsSync(join(current, '.git'))) return toplevelOf(path) === null;
+      const parent = dirname(current);
+      current = parent === current ? null : parent;
+    }
+    return false;
+  });
+}
+
+/**
  * cwd の直下にある、設定を持ち許可した owner の git リポジトリ。対象を決めるのには使わず、cwd がリポジトリの
  * 外で hooks が動かなかったときに、どこへ cd すればよいかを知らせるためだけに使う（プロジェクトのスレッドは
  * リポジトリを作業ディレクトリの直下に置く）。
@@ -334,15 +352,26 @@ function untrustedReasonOrThrow(root) {
   const head = gitStrict(root, ['rev-parse', '--verify', '-q', 'HEAD'], { missingOk: true });
   if (!head) return null;
   const { originRepo, names, all: remotes } = originRemotes(root);
-  const branch = gitStrict(root, ['symbolic-ref', '-q', '--short', 'HEAD'], { missingOk: true });
-  if (branch) {
-    const merge = gitStrict(root, ['config', '--get', `branch.${branch}.merge`], { missingOk: true });
-    if (merge?.startsWith('refs/pull/')) return say`the branch ${branch} tracks ${merge}`;
-    const remote = gitStrict(root, ['config', '--get', `branch.${branch}.remote`], { missingOk: true });
+  // ブランチが追う先は、そのブランチのコミットの出どころの記録。今いるブランチだけでなく、すべてのブランチの記録を読む
+  // （PR のブランチから別のブランチへ移ってマージしても、取り込んだコミットの出どころは残る）。
+  const tracking = new Map();
+  for (const line of gitStrict(root, ['config', '--get-regexp', '^branch\\..*\\.(merge|remote)$'], { missingOk: true }).split('\n')) {
+    const fields = /^branch\.(.+)\.(merge|remote) (.*)$/.exec(line);
+    if (!fields) continue;
+    const [, name, key, value] = fields;
+    tracking.set(name, { ...tracking.get(name), [key]: value });
+  }
+  const tracksOutside = (name) => {
+    const { merge, remote } = tracking.get(name) ?? {};
+    if (merge?.startsWith('refs/pull/')) return say`the branch ${name} tracks ${merge}`;
     // 追う先は、リモートの名前か URL（gh が対応するリモートを見つけられないと URL を書く）。
     const sameRepo = remote === '.' || names.includes(remote) || (originRepo && repoOfRemote(remote) === originRepo);
-    if (remote && !sameRepo) return say`the branch ${branch} tracks ${remote}, which is not origin`;
-  }
+    if (remote && !sameRepo) return say`the branch ${name} tracks ${remote}, which is not origin`;
+    return null;
+  };
+  const branch = gitStrict(root, ['symbolic-ref', '-q', '--short', 'HEAD'], { missingOk: true });
+  const own = branch ? tracksOutside(branch) : null;
+  if (own) return own;
   // 各リモートの fetch の refspec を、写す先の ref の型と、信頼できる写し方か（origin のリポジトリの refs/heads/ から）に分ける。
   const mappings = remotes.flatMap((name) =>
     gitStrict(root, ['config', '--get-all', `remote.${name}.fetch`], { missingOk: true })
@@ -366,6 +395,10 @@ function untrustedReasonOrThrow(root) {
     return hits.length > 0 || underOrigin(ref);
   });
   const outside = refs.filter((ref) => !trusted.includes(ref));
+  // ほかの、外を追うブランチも取り込み元として扱う。
+  for (const name of tracking.keys()) {
+    if (name !== branch && tracksOutside(name)) outside.push(`refs/heads/${name}`);
+  }
   // FETCH_HEAD は refspec を通さずに取り込んだ先頭も持つ。origin のブランチとタグだけを信頼する。
   // worktree ごとに別の FETCH_HEAD があり、本体で取り込んだものから worktree を作れるので、すべての worktree の分を読む。
   for (const fetchHead of fetchHeads(root)) {
