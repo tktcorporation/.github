@@ -129,6 +129,14 @@
       }
     },
     {
+      "id": "post-bash-failure-guard",
+      "script": ".claude/hooks/post-bash-failure-guard.ts",
+      "claude": {
+        "event": "PostToolUseFailure",
+        "matcher": "Bash"
+      }
+    },
+    {
       "id": "track-edits-post",
       "script": ".claude/hooks/track-edits.ts",
       "claude": {

@@ -49,8 +49,9 @@ interface ManifestHook {
   script: string;
   statusMessage?: string;
   claude: RuntimeBinding;
-  cursor: RuntimeBinding;
-  codex: RuntimeBinding;
+  /** Cursor・Codex に対応するイベントが無い hook（Claude の PostToolUseFailure など）では省く */
+  cursor?: RuntimeBinding;
+  codex?: RuntimeBinding;
 }
 
 interface Manifest {
@@ -146,6 +147,7 @@ function buildCursorHooks(hooks: ManifestHook[]): {
 } {
   const byEvent = new Map<string, unknown[]>();
   for (const hook of hooks) {
+    if (!hook.cursor) continue;
     const list = byEvent.get(hook.cursor.event) ?? [];
     const entry: Record<string, unknown> = {
       command: `bun .cursor/run-shared-hook.ts ${hook.script}`,
@@ -187,6 +189,7 @@ function buildCodexHooks(hooks: ManifestHook[]): {
 } {
   const byEvent = new Map<string, Map<string | undefined, ManifestHook[]>>();
   for (const hook of hooks) {
+    if (!hook.codex) continue;
     const eventMap = byEvent.get(hook.codex.event) ?? new Map<string | undefined, ManifestHook[]>();
     const matcher = hook.codex.matcher;
     const list = eventMap.get(matcher) ?? [];

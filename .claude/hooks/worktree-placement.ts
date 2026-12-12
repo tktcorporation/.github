@@ -146,6 +146,9 @@ export function strayWorktreeMessage({ main, stray }: { main: string; stray: rea
   return [
     `worktree が ${placed} の外に作られました。このセッションで作ったものなら、${placed} へ移してください。`,
     '作った覚えがなければ、人や別の作業が作ったものかもしれないので、消さずにユーザーに確認してください。',
-    ...stray.map((path) => `- ${path}\n  移す: git worktree move '${path}' '${placed}'`),
+    ...stray.map(
+      (path) =>
+        `- ${path}\n  移す: mkdir -p '${join(main, '.claude', 'worktrees')}' && git worktree move '${path}' '${placed}'`,
+    ),
   ].join('\n');
 }

@@ -115,6 +115,17 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/post-bash-failure-guard.ts"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "matcher": "",
