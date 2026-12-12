@@ -37,11 +37,8 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   const block = onFailure === 'block';
   // hook を動かすかは、Claude Code や VS Code の Workspace Trust と同じくフォルダ単位で決める（許可した owner のリポジトリ）。
   const target = resolveTarget(input, owners);
-  // git が読めないと対象を決められない。止める hook は動かせなかったものとして返し、ほかは何もしない。
-  if (target.unreadable) {
-    const reason = say`git could not read the repository at ${target.unreadable}`;
-    return block ? { skip: reason, block } : { nothing: reason };
-  }
+  // git が読めないと対象を決められない（黙って通るか、別のリポジトリで動いてしまうため、ほかのパスへは移らない）。
+  if (target.unreadable) return { skip: say`git could not read the repository at ${target.unreadable}`, block };
   const live = target.roots;
   const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。

@@ -14,6 +14,9 @@ import { decide } from './run-repo-hook.mjs';
 /** 作った文を比べるために文字列にする。 */
 const str = (value) => (value === null || value === undefined ? value : String(value));
 
+// 一時ディレクトリがリポジトリの中にある環境でも、作ったリポジトリより上を git にたどらせない（子のプロセスにも引き継ぐ）。
+process.env.GIT_CEILING_DIRECTORIES = realpathSync(tmpdir());
+
 const scripts = dirname(fileURLToPath(import.meta.url));
 const script = join(scripts, 'run-repo-hook.mjs');
 const temps = [];
@@ -402,7 +405,10 @@ describe('decide', () => {
     const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env });
     assert.equal(skipped.block, true);
     assert.match(str(skipped.skip), /git could not read the repository/);
-    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env }).nothing);
+    // 止めない hook も、動かせなかったことを知らせる（block は false）
+    const notice = decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env });
+    assert.equal(notice.block, false);
+    assert.match(str(notice.skip), /git could not read the repository/);
   });
   test('cwd のリポジトリを git が読めなければ、別のリポジトリのファイルを渡しても onFailure:block の hook は失敗として返す', () => {
     const hooks = { PreToolUse: [{ matcher: 'Write', ...command('gate', { onFailure: 'block' }) }] };
@@ -413,13 +419,28 @@ describe('decide', () => {
     const skipped = decide({ input, matcher: 'Write', onFailure: 'block', command: 'gate', env });
     assert.equal(skipped.block, true);
     assert.match(str(skipped.skip), /git could not read the repository/);
-    // 止めない hook は、別のリポジトリへ移らずに何もしない
-    assert.ok(decide({ input, matcher: 'Write', onFailure: '', command: 'gate', env }).nothing);
+    // 止めない hook も、別のリポジトリへ移らずに動かせなかったことを知らせる
+    const notice = decide({ input, matcher: 'Write', onFailure: '', command: 'gate', env });
+    assert.equal(notice.block, false);
+    assert.match(str(notice.skip), /git could not read the repository/);
     writeFileSync(join(other, '.git', 'config'), '[broken\n');
     // cwd がリポジトリの外でも、ファイルのパスのリポジトリを git が読めなければ止める
     const viaPath = decide({ input: { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(other, 'a.txt') } }, matcher: 'Write', onFailure: 'block', command: 'gate', env });
     assert.equal(viaPath.block, true);
     assert.match(str(viaPath.skip), /git could not read the repository/);
+  });
+  test('セッションに GIT_DIR があっても、パスの作業ツリーで決める', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const outside = join(home, 'outside');
+    mkdirSync(join(outside, '.claude'), { recursive: true });
+    writeFileSync(join(outside, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } }));
+    process.env.GIT_DIR = join(repo, '.git');
+    try {
+      assert.ok(decide({ input: stopInput(outside), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
+      assert.deepEqual(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd: repo } });
+    } finally {
+      delete process.env.GIT_DIR;
+    }
   });
   test('.git が指す先の消えた worktree は外ではなく読めないものとして扱い、止める hook は通さない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });

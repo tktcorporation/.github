@@ -16,8 +16,17 @@ export function ownersFrom(env) {
   return env.REPO_HOOKS_OWNERS ? env.REPO_HOOKS_OWNERS.split(',').map((owner) => owner.trim()).filter(Boolean) : DEFAULT_OWNERS;
 }
 
+// セッションに GIT_DIR などがあると、git はどのディレクトリでもそのリポジトリを答える。パスから決めるために外す。
+const REPOSITORY_OVERRIDES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
+
+function gitEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  for (const name of REPOSITORY_OVERRIDES) delete env[name];
+  return env;
+}
+
 function git(dir, args) {
-  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: gitEnv() });
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
@@ -50,7 +59,7 @@ export function locate(path) {
   if (!dir) return { outside: true };
   // 「リポジトリの外」は、git が親をたどって見つけられなかったときの決まった文で見分ける（LC_ALL=C で英語に固定する）。
   // 「not a git repository: <gitdir>」（.git が指す先が消えた worktree・サブモジュール）を含め、それ以外の失敗は読めなかったものとする。
-  const inside = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+  const inside = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', env: gitEnv({ LC_ALL: 'C' }) });
   if (inside.status !== 0) return OUTSIDE_REPOSITORY.test(inside.stderr ?? '') ? { outside: true } : { unreadable: dir };
   if (inside.stdout.trim() !== 'true') return { outside: true };
   const root = git(dir, ['rev-parse', '--show-toplevel']);
@@ -234,6 +243,7 @@ export function declaresHandler(root, event, matcher, command, errors = [], fiel
           hook?.type === 'command' &&
           hook.command === command &&
           // 条件を絞ったり止め方を変えたりしたリポジトリでは、配布元の条件のまま動かさない。
+          // timeout・async は比べず、配布元の値で動く（README の「対象外と限界」）。
           (hook.onFailure ?? '') === (fields.onFailure ?? '') &&
           (hook.if ?? '') === (fields.if ?? ''),
       ),
