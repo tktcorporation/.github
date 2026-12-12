@@ -37,8 +37,6 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   const block = onFailure === 'block';
   // hook を動かすかはフォルダ単位で決める（設定を持ち、origin が許可した owner のリポジトリ）。
   const target = resolveTarget(input, owners);
-  // git が読めないと対象を決められない（黙って通るか、別のリポジトリで動いてしまうため、ほかのパスへは移らない）。
-  if (target.unreadable) return { skip: say`${target.cause} at ${target.unreadable}`, block };
   const live = target.roots;
   const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。

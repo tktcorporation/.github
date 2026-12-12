@@ -44,42 +44,19 @@ function existingDirectory(path) {
   }
 }
 
-// git が親をたどってもリポジトリを見つけられなかったときの文（LC_ALL=C）。
-const OUTSIDE_REPOSITORY = /^fatal: not a git repository \(or any (?:of the )?parent/m;
-
 /**
  * パスがどのリポジトリの作業ツリーにあるかを git に尋ねる。たどり方（祖先・symlink・サブモジュール・.git の中）は
  * git 自身に任せ、こちらでは解釈しない。
- * 返り値は { root }（作業ツリーの中）、{ outside }（リポジトリの外か、.git の中・bare など作業ツリーでない場所）、
- * { unreadable, cause }（git がリポジトリを読めなかった。git が無い、safe.directory で拒まれる、設定が壊れているなど）。
- * unreadable は、git を使わずに見て対象になりうる（.git を持つ最も近い祖先が設定を持つ）ときだけ返し、ほかは外とする。
+ * 返り値は { root }（作業ツリーの中）か { outside }。git が答えられないとき（git が無い、safe.directory で拒まれる、
+ * 設定が壊れているなど）も外とする。止めるべき規則は pre-push と CI が強制する。
  */
 export function locate(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return { outside: true };
   const dir = existingDirectory(resolve(path));
   if (!dir) return { outside: true };
-  // 「リポジトリの外」は、git が親をたどって見つけられなかったときの決まった文で見分ける（LC_ALL=C で英語に固定する）。
-  // 「not a git repository: <gitdir>」（.git が指す先が消えた worktree・サブモジュール）を含め、それ以外の失敗は、対象になりうるときだけ
-  // 読めなかったものとする。
-  const inside = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', env: gitEnv({ LC_ALL: 'C' }) });
-  if (inside.error) return unreadableIfCandidate(dir, say`git is not available`);
-  if (inside.status !== 0) return OUTSIDE_REPOSITORY.test(inside.stderr ?? '') ? { outside: true } : unreadableIfCandidate(dir, say`git could not read the repository`);
-  if (inside.stdout.trim() !== 'true') return { outside: true };
+  if (git(dir, ['rev-parse', '--is-inside-work-tree']) !== 'true') return { outside: true };
   const root = git(dir, ['rev-parse', '--show-toplevel']);
-  return root ? { root } : unreadableIfCandidate(dir, say`git could not read the repository`);
-}
-
-/**
- * git が答えられないとき、.git を持つ最も近い祖先が設定を持つ（対象になりうる）ならだけ読めなかったものとする。
- * git と同じく GIT_CEILING_DIRECTORIES の上へはたどらない。
- */
-function unreadableIfCandidate(dir, cause) {
-  const ceilings = new Set((process.env.GIT_CEILING_DIRECTORIES ?? '').split(':').filter(Boolean).map((path) => resolve(path)));
-  for (let current = dir; ; current = dirname(current)) {
-    if (current !== dir && ceilings.has(current)) return { outside: true };
-    if (existsSync(join(current, '.git'))) return hasRepoSettings(current) ? { unreadable: dir, cause } : { outside: true };
-    if (dirname(current) === current) return { outside: true };
-  }
+  return root ? { root } : { outside: true };
 }
 
 function hasRepoSettings(root) {
@@ -95,22 +72,19 @@ function eligible(root, owners) {
  * そこが対象にならないとき（リポジトリの外、設定が無い、許可していない owner）だけ、ファイルのツールが触るパスの
  * リポジトリを使う。どちらも、そのパスを含む作業ツリー 1 つだけを見る（サブモジュールの親やほかのクローンは探さない）。
  * コマンドの文字列やツールの入力のリポジトリ名からは推し量らない。
- * 返り値は { roots, unreadable, cause, fromCwd }。unreadable は git が読めなかったディレクトリ（cause はその理由）で、あれば対象は決めない
- * （黙って通るか、別のリポジトリで動いてしまうため）。
+ * 返り値は { roots, fromCwd }。
  */
 export function resolveTarget(input, owners = DEFAULT_OWNERS) {
   const here = locate(input?.cwd);
-  if (here.unreadable) return { roots: [], unreadable: here.unreadable, cause: here.cause, fromCwd: true };
-  if (here.root && eligible(here.root, owners)) return { roots: [here.root], unreadable: null, fromCwd: true };
+  if (here.root && eligible(here.root, owners)) return { roots: [here.root], fromCwd: true };
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
   const roots = new Set();
   for (const path of [toolInput.file_path, toolInput.notebook_path, toolInput.path]) {
     if (typeof path !== 'string') continue;
     const found = locate(path);
-    if (found.unreadable) return { roots: [], unreadable: found.unreadable, cause: found.cause, fromCwd: false };
     if (found.root && eligible(found.root, owners)) roots.add(found.root);
   }
-  return { roots: [...roots], unreadable: null, fromCwd: false };
+  return { roots: [...roots], fromCwd: false };
 }
 
 /** 対象のリポジトリの最上位ディレクトリの一覧（resolveTarget の roots）。 */
