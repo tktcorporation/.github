@@ -22,32 +22,33 @@ describe('env の環境変数の扱い', () => {
 });
 
 describe('worktreeAddPath', () => {
-  test('値付きオプションを読み飛ばして作成先を返す', () => {
+  test('正式な綴りのオプションを読み飛ばして作成先を返す', () => {
     expect(worktreeAddPath(['-b', 'topic', '.claude/worktrees/topic', 'origin/main'])).toBe(
       '.claude/worktrees/topic',
     );
-    expect(worktreeAddPath(['-B', 'topic', '--reason', 'wip', '.claude/worktrees/t'])).toBe(
+    expect(worktreeAddPath(['-B', 'topic', '--lock', '--reason', 'wip', '.claude/worktrees/t'])).toBe(
       '.claude/worktrees/t',
     );
-    expect(worktreeAddPath(['--detach', '-f', '.claude/worktrees/d'])).toBe('.claude/worktrees/d');
-    expect(worktreeAddPath(['-fb', 'topic', '.claude/worktrees/x'])).toBe('.claude/worktrees/x');
-    expect(worktreeAddPath(['--', '.claude/worktrees/y'])).toBe('.claude/worktrees/y');
-    expect(worktreeAddPath(['--end-of-options', '-x', '.claude/worktrees/a'])).toBe('-x');
-    expect(worktreeAddPath(['--lock', '--reas', '.claude/worktrees/x', '../outside'])).toBe(
-      '../outside',
-    );
-    expect(worktreeAddPath(['--lock', '--r', 'wip', '.claude/worktrees/z'])).toBe(
-      '.claude/worktrees/z',
-    );
-  });
-
-  test('作成先を正規化する', () => {
+    expect(worktreeAddPath(['--detach', '-f', '.claude/worktrees/d', 'HEAD'])).toBe('.claude/worktrees/d');
+    expect(worktreeAddPath(['--lock', '--reason=wip', '.claude/worktrees/r'])).toBe('.claude/worktrees/r');
     expect(worktreeAddPath(['./.claude/worktrees/a'])).toBe('.claude/worktrees/a');
     expect(worktreeAddPath(['.claude/worktrees/../../../outside'])).toBe('../outside');
   });
 
-  test('作成先が無い・動的なときは undefined', () => {
-    expect(worktreeAddPath(['-b', 'topic'])).toBeUndefined();
+  test('git の解析と読み違えうる書き方は undefined（呼び出し側で止める）', () => {
+    // 長いオプションの前置き（git は --reas を --reason と読む）
+    expect(worktreeAddPath(['--lock', '--reas', '.claude/worktrees/x', '../outside'])).toBeUndefined();
+    // 短いオプションの束・値の詰め書き
+    expect(worktreeAddPath(['-fb', 'topic', '.claude/worktrees/x'])).toBeUndefined();
+    expect(worktreeAddPath(['-btopic', '../outside'])).toBeUndefined();
+    // オプションの終わりの印
+    expect(worktreeAddPath(['--end-of-options', '-x', '.claude/worktrees/a'])).toBeUndefined();
+    expect(worktreeAddPath(['--', '.claude/worktrees/y'])).toBeUndefined();
+    // 動的な語（展開後に何語に分かれるか分からない）
+    expect(worktreeAddPath(['-b', undefined, '.claude/worktrees/y'])).toBeUndefined();
     expect(worktreeAddPath([undefined, '.claude/worktrees/a'])).toBeUndefined();
+    // 位置引数の数が合わない
+    expect(worktreeAddPath(['-b', 'topic'])).toBeUndefined();
+    expect(worktreeAddPath(['.claude/worktrees/a', 'HEAD', 'extra'])).toBeUndefined();
   });
 });

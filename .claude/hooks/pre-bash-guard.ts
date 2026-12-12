@@ -329,7 +329,9 @@ for (const entry of commands) {
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
   const path = worktreeAddPath(target.args.slice(1).map(wordValue));
   if (path === undefined || !path.startsWith('.claude/worktrees/'))
-    block('worktreeは.claude/worktrees/配下に作成してください。');
+    block(
+      'worktreeは.claude/worktrees/配下に作成してください（オプションは正式な綴りで、例: git worktree add -b <branch> .claude/worktrees/<name> [<commit>]）。',
+    );
 }
 const REVERT_SUBCOMMANDS = new Set([
   'restore',

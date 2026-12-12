@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   collectClaudeSessions,
-  isClaudeCommand,
+  isClaudeArgv,
   isClaudeProcess,
   isClaudeSessionActive,
   isProcessAlive,
@@ -78,22 +78,33 @@ describe('isProcessAlive', () => {
   });
 });
 
-describe('isClaudeCommand', () => {
-  test('引数付きの Claude CLI もセッションとして扱う', () => {
-    expect(isClaudeCommand('claude')).toBe(true);
-    expect(isClaudeCommand('claude --resume abc')).toBe(true);
-    expect(isClaudeCommand('/usr/local/bin/claude --model sonnet')).toBe(true);
-    expect(isClaudeCommand('node /opt/claude-code --print')).toBe(true);
-    expect(isClaudeCommand('node /usr/local/bin/claude --resume x')).toBe(true);
+describe('isClaudeArgv', () => {
+  test('Claude CLI（引数付き・runtime 経由・空白を含むパス・ネイティブ版）を扱う', () => {
+    expect(isClaudeArgv(['claude'])).toBe(true);
+    expect(isClaudeArgv(['claude', '--resume', 'abc'])).toBe(true);
+    expect(isClaudeArgv(['/usr/local/bin/claude', '--model', 'sonnet'])).toBe(true);
+    expect(isClaudeArgv(['node', '/usr/local/bin/claude', '--resume', 'x'])).toBe(true);
+    expect(isClaudeArgv(['/opt/homebrew/bin/node', '/opt/claude-code', '--print'])).toBe(true);
+    expect(isClaudeArgv(['/Users/a/Library/Application Support/Claude/claude-code/2.1.0/claude', '-p'])).toBe(
+      true,
+    );
+    expect(isClaudeArgv(['/home/a/.local/share/claude/versions/2.1.168'])).toBe(true);
   });
 
-  test('名前に claude を含むだけのコマンドは扱わない', () => {
-    expect(isClaudeCommand('vim claude.txt')).toBe(false);
-    expect(isClaudeCommand('/opt/claudex run')).toBe(false);
-    expect(isClaudeCommand('vim claude')).toBe(false);
-    expect(isClaudeCommand('grep -r claude .')).toBe(false);
-    expect(isClaudeCommand('git log --author claude')).toBe(false);
-    expect(isClaudeCommand('')).toBe(false);
+  test('引数に claude があるだけのプロセスやデスクトップアプリは扱わない', () => {
+    expect(isClaudeArgv(['vim', 'claude'])).toBe(false);
+    expect(isClaudeArgv(['grep', '-r', 'claude', '.'])).toBe(false);
+    expect(isClaudeArgv(['/opt/claudex', 'run'])).toBe(false);
+    expect(isClaudeArgv(['/Applications/Claude.app/Contents/MacOS/Claude'])).toBe(false);
+    expect(
+      isClaudeArgv([
+        '/Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)',
+        '--type=renderer',
+      ]),
+    ).toBe(false);
+    expect(isClaudeArgv(['node', 'server.js', 'claude'])).toBe(false);
+    expect(isClaudeArgv(['/usr/lib/versions/2.1.0'])).toBe(false);
+    expect(isClaudeArgv([])).toBe(false);
   });
 });
 

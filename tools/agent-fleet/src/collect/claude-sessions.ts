@@ -55,37 +55,55 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-const CLAUDE_PROGRAM = /^claude(?:-code)?$/i;
+const CLAUDE_PROGRAMS = new Set(['claude', 'claude-code']);
 const SCRIPT_RUNNERS = new Set(['node', 'bun', 'deno']);
+const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+/** ネイティブ版は `.../claude/versions/<版>` を実行ファイルとして起動する。 */
+function isClaudeExecutable(path: string): boolean {
+  if (CLAUDE_PROGRAMS.has(baseName(path))) return true;
+  return path.includes('/claude/versions/') && /^\d+(?:\.\d+)*$/u.test(baseName(path));
+}
 
 /**
- * `ps -o command=` の 1 行が Claude CLI（引数付きを含む）かどうか。
- * 実行しているプログラム（先頭の語、node/bun/deno 経由ならその次の語）の名前だけを見る。
- * `vim claude` のように引数に claude があるだけのプロセスは Claude と見なさない。
+ * 区切りの確かな argv（Linux の /proc/<pid>/cmdline、macOS では `ps -o comm=` の実行ファイル 1 つ）から、
+ * Claude CLI のプロセスかを判定する。実行しているプログラム（node/bun/deno 経由ならそのスクリプト）だけを見て、
+ * 引数に claude があるだけのプロセスや、デスクトップアプリ（`Claude`、`Claude Helper (...)`）は含めない。
+ * `ps -o command=` の 1 行は空白を含むパスと引数の境目が分からないので、語に分けて使わない。
  */
-export function isClaudeCommand(command: string): boolean {
-  const [program, script] = command.trim().split(/\s+/u);
-  if (program === undefined) return false;
-  const name = (word: string) => word.slice(word.lastIndexOf('/') + 1);
-  if (CLAUDE_PROGRAM.test(name(program))) return true;
-  return SCRIPT_RUNNERS.has(name(program)) && script !== undefined && CLAUDE_PROGRAM.test(name(script));
+export function isClaudeArgv(argv: readonly string[]): boolean {
+  const [program, script] = argv;
+  if (program === undefined || program === '') return false;
+  if (isClaudeExecutable(program)) return true;
+  return SCRIPT_RUNNERS.has(baseName(program)) && script !== undefined && isClaudeExecutable(script);
+}
+
+function processArgv(pid: number): string[] | null {
+  try {
+    // Linux: NUL 区切りの argv をそのまま読む（空白を含むパスも崩れない）
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+    return cmdline.split('\0').filter((part, index, parts) => index < parts.length - 1 || part !== '');
+  } catch {
+    // /proc が無い（macOS）: 実行ファイルのパスだけを単独の列で取る。node 経由の起動はここでは判定できず、安全側に倒れる
+    try {
+      const comm = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).replace(/\n$/u, '');
+      return comm === '' ? null : [comm];
+    } catch {
+      return null;
+    }
+  }
 }
 
 // PID は終了後に OS が別プロセスへ再割り当てることがある。signal 0 だけでは stale な
-// sessions/<pid>.json を現行セッションとして復活させてしまうので、ps で Claude CLI
-// のプロセスであることも確認する。macOS と Linux のどちらでも使える POSIX `ps` を使い、
-// 確認できない環境は安全側（非アクティブ）に倒す。
+// sessions/<pid>.json を現行セッションとして復活させてしまうので、実行中のプログラムが
+// Claude CLI であることも確認する。確認できない環境は安全側（非アクティブ）に倒す。
 export function isClaudeProcess(pid: number): boolean {
   if (!isProcessAlive(pid)) return false;
-  try {
-    const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return isClaudeCommand(command);
-  } catch {
-    return false;
-  }
+  const argv = processArgv(pid);
+  return argv !== null && isClaudeArgv(argv);
 }
 
 // Claude が Linux で保存する procStart は /proc/<pid>/stat の starttime（field 22）。

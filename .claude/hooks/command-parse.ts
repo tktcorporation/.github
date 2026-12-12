@@ -597,33 +597,49 @@ export function gitTarget(command: SimpleCommand): GitTarget {
   };
 }
 
+const WORKTREE_ADD_FLAGS = new Set([
+  '-f',
+  '--force',
+  '-d',
+  '--detach',
+  '--checkout',
+  '--no-checkout',
+  '--lock',
+  '--orphan',
+  '-q',
+  '--quiet',
+  '--track',
+  '--no-track',
+  '--guess-remote',
+  '--no-guess-remote',
+  '--relative-paths',
+  '--no-relative-paths',
+]);
+const WORKTREE_ADD_VALUE_OPTIONS = new Set(['-b', '-B', '--reason']);
+
 /**
  * `git worktree add` の引数（`add` より後ろ）から作成先パスを取り出し、`./` や `..` を正規化して返す。
- * `-b <branch>` などの値付きオプションを読み飛ばすので、`add -b topic <path>` の `-b` を作成先と取り違えない。
- * 動的な語が混じる・作成先が無いときは undefined（呼び出し側で安全側に倒す）。
+ *
+ * git の引数解析（長いオプションの前置き、短いオプションの束、`--end-of-options` など）は真似しない。
+ * 正式な綴りのオプションだけを許し、それ以外の書き方・動的な語・位置引数の数が合わないときは
+ * undefined を返して呼び出し側で止める（読み違えて通すより、平易な書き方に直させる）。
+ * 許す形: `[正式なフラグ | -b/-B/--reason <値> | --reason=<値>]... <path> [<commit-ish>]`
  */
 export function worktreeAddPath(args: readonly (string | undefined)[]): string | undefined {
-  const VALUE_OPTIONS = new Set(['-b', '-B', '--reason']);
+  const positionals: string[] = [];
   for (let index = 0; index < args.length; index++) {
     const value = args[index];
     if (value === undefined) return undefined;
-    if (value === '--' || value === '--end-of-options') return normalizeRelative(args[index + 1]);
-    // git は長いオプションの曖昧でない前置きも受け付ける（--reas は --reason と同じく値を取る）
-    if (VALUE_OPTIONS.has(value) || (value.length >= 3 && '--reason'.startsWith(value))) {
-      index++;
+    if (WORKTREE_ADD_FLAGS.has(value) || value.startsWith('--reason=')) continue;
+    if (WORKTREE_ADD_VALUE_OPTIONS.has(value)) {
+      if (args[++index] === undefined) return undefined;
       continue;
     }
-    if (value.startsWith('--')) continue;
-    if (value.startsWith('-') && value.length > 1) {
-      // -fb topic のような短いオプションの束。b/B が末尾なら次の引数が値になる。
-      const cluster = value.slice(1);
-      const at = cluster.search(/[bB]/u);
-      if (at === cluster.length - 1) index++;
-      continue;
-    }
-    return normalizeRelative(value);
+    if (value.startsWith('-')) return undefined;
+    positionals.push(value);
   }
-  return undefined;
+  if (positionals.length < 1 || positionals.length > 2) return undefined;
+  return normalizeRelative(positionals[0]);
 }
 
 function normalizeRelative(path: string | undefined): string | undefined {
