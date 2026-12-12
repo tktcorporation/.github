@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { $ } from 'bun';
-import { parseWorktreeList, recordWorktreeBaseline, strayWorktrees } from './worktree-placement.ts';
+import { isPlacedWorktree, parseWorktreeList, recordWorktreeBaseline, strayWorktrees } from './worktree-placement.ts';
 
 let root: string;
 let repo: string;
@@ -65,6 +65,29 @@ describe('strayWorktrees', () => {
     expect(found?.stray.length).toBe(1);
   });
 
+  test('.claude/worktrees/feat/x のような深さに作ったものは返さない', async () => {
+    await recordWorktreeBaseline(input());
+    await $`git -C ${repo} worktree add -q -b feat/x .claude/worktrees/feat/x`.quiet();
+    expect(await strayWorktrees(input())).toBeNull();
+  });
+
+  test('worktree を含まないコマンドの後に増えたもの（人の道具が作ったもの）は返さず、以後も返さない', async () => {
+    await recordWorktreeBaseline(input());
+    await $`git -C ${repo} worktree add -q ${join(root, 'herdr')}`.quiet();
+    expect(await strayWorktrees({ ...input(), tool_input: { command: 'bun test' } })).toBeNull();
+    expect(await strayWorktrees({ ...input(), tool_input: { command: 'git worktree list' } })).toBeNull();
+    await $`git -C ${repo} worktree add -q ${join(root, 'mine')}`.quiet();
+    const found = await strayWorktrees({ ...input(), tool_input: { command: `git worktree add ${join(root, 'mine')}` } });
+    expect(found?.stray.map((path) => path.endsWith('/mine'))).toEqual([true]);
+  });
+
+  test('同時に走っても同じ worktree は一度だけ返す', async () => {
+    await recordWorktreeBaseline(input());
+    await $`git -C ${repo} worktree add -q ${join(root, 'outside')}`.quiet();
+    const results = await Promise.all([strayWorktrees(input()), strayWorktrees(input()), strayWorktrees(input())]);
+    expect(results.filter((result) => result !== null).length).toBe(1);
+  });
+
   test('基準を取る前からある worktree は返さない', async () => {
     await $`git -C ${repo} worktree add -q ${join(root, 'human')}`.quiet();
     await recordWorktreeBaseline(input());
@@ -90,6 +113,16 @@ describe('strayWorktrees', () => {
     await $`git -C ${repo} worktree add -q ${join(root, 'outside')}`.quiet();
     expect(await strayWorktrees({ cwd: repo })).toBeNull();
   });
+});
+
+test('isPlacedWorktree はまだ無いパスでも祖先のシンボリックリンクを解いて比べる', () => {
+  mkdirSync(join(repo, '.claude'));
+  mkdirSync(join(root, 'store'));
+  symlinkSync(join(root, 'store'), join(repo, '.claude', 'worktrees'));
+  symlinkSync(repo, join(root, 'link'));
+  expect(isPlacedWorktree(join(root, 'link', '.claude', 'worktrees', 't'), repo)).toBe(true);
+  expect(isPlacedWorktree(join(root, 'store', 't'), join(root, 'link'))).toBe(true);
+  expect(isPlacedWorktree(join(root, 'link', 'elsewhere'), repo)).toBe(false);
 });
 
 test('parseWorktreeList は -z と改行区切りの両方を読む', () => {

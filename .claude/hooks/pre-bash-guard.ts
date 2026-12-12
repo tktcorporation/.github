@@ -334,8 +334,9 @@ for (const entry of commands) {
   // 実行後に post-bash-guard が git の状態で確かめる
   const destination = worktreeAddDestination(target.args.slice(1));
   if (destination === undefined || target.directory.kind !== 'known') continue;
-  const main = (await listWorktrees(target.directory.path))?.[0];
-  if (main !== undefined && !isPlacedWorktree(resolve(target.directory.path, destination), main))
+  const worktrees = await listWorktrees(target.directory.path);
+  const main = worktrees?.[0];
+  if (main !== undefined && !isPlacedWorktree(resolve(target.directory.path, destination), main, worktrees?.slice(1)))
     block(
       `worktreeは ${join(main, '.claude', 'worktrees', '<name>')} に作成してください（例: git worktree add -b <branch> '${join(main, '.claude', 'worktrees')}/<name>'）。`,
     );

@@ -6,12 +6,16 @@
  * `git worktree list` で取る。Bash の前にセッションごとの基準を記録し、Bash の後に増えた worktree を比べる。
  * 基準より前からある worktree（人が作ったものなど）は対象にしない。
  *
- * 見逃しうるもの: 基準を取った後に別のセッションや人が作った worktree は区別できないので、作った覚えが
- * なければ人に確かめるよう案内する。最後の Bash より後にバックグラウンドで作られたものは、次の Bash まで見えない。
+ * 知らせるのは、`worktree` を含むコマンド（このセッションが worktree を作った・動かしたかもしれないとき）の後だけにする。
+ * herdr や Codex アプリなど、人の道具が別の場所に作った worktree で、関係のないセッションを止めないため。
+ * それ以外のコマンドの後に増えた worktree は、知らせずに既知として記録する。
+ *
+ * 見逃しうるもの: 同じ頃に別のセッションや人が作った worktree は区別できないので、作った覚えがなければ
+ * 人に確かめるよう案内する。エイリアスなど `worktree` を含まない書き方で作ったものは知らせない。
  */
 import { realpathSync } from 'node:fs';
-import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdir, open, readFile, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { $ } from 'bun';
 import { gitCommonDir, isRecord } from './hook-utils.ts';
 
@@ -39,17 +43,35 @@ export async function listWorktrees(cwd: string): Promise<string[] | null> {
   return lines.exitCode === 0 ? parseWorktreeList(lines.text(), '\n') : null;
 }
 
+/** シンボリックリンクを解いた絶対パス。まだ無いパスは、実在するいちばん近い祖先を解いて残りをつなぐ。 */
 function realPath(path: string): string {
+  const absolute = resolve(path);
   try {
-    return realpathSync(path);
+    return realpathSync(absolute);
   } catch {
-    return resolve(path);
+    const parent = dirname(absolute);
+    return parent === absolute ? absolute : join(realPath(parent), basename(absolute));
   }
 }
 
-/** 主チェックアウト直下の `.claude/worktrees/<name>`（1 階層）にあるか。どちらもシンボリックリンクを解いて比べる。 */
-export function isPlacedWorktree(path: string, mainCheckout: string): boolean {
-  return dirname(realPath(path)) === realPath(join(mainCheckout, '.claude', 'worktrees'));
+/**
+ * 主チェックアウトの `.claude/worktrees/` の下（`feat/x` のような深さも可）にあるか。シンボリックリンクは解いて比べる。
+ * `others` を渡すと、その下にある別の worktree の中（入れ子）に作ったものは外とみなす。
+ */
+export function isPlacedWorktree(path: string, mainCheckout: string, others: readonly string[] = []): boolean {
+  const root = realPath(join(mainCheckout, '.claude', 'worktrees')) + sep;
+  const target = realPath(path);
+  if (!target.startsWith(root)) return false;
+  return !others.some((other) => {
+    const ancestor = realPath(other) + sep;
+    return ancestor.startsWith(root) && target.startsWith(ancestor);
+  });
+}
+
+/** このコマンドの後に知らせるか。コマンドが読めない入力では知らせる側に倒す。 */
+function mayTouchWorktrees(input: unknown): boolean {
+  const command = isRecord(input) && isRecord(input.tool_input) ? input.tool_input.command : undefined;
+  return typeof command !== 'string' || command.includes('worktree');
 }
 
 function sessionKey(input: unknown): string | null {
@@ -92,6 +114,29 @@ async function writeBaseline(path: string, baseline: Baseline): Promise<void> {
   await rename(temporary, path);
 }
 
+/** 同時に走る post フックが同じ worktree を二度知らせないよう、基準の読み書きをまとめて排他する。取れなければ排他なしで進める。 */
+async function withLock<T>(path: string, body: () => Promise<T>): Promise<T> {
+  const lock = `${path}.lock`;
+  await mkdir(dirname(path), { recursive: true }).catch(() => undefined);
+  let held = false;
+  for (let attempt = 0; attempt < 100 && !held; attempt++) {
+    try {
+      await (await open(lock, 'wx')).close();
+      held = true;
+    } catch {
+      const info = await stat(lock).catch(() => null);
+      // 落ちたフックが残した古いロックは消す
+      if (info !== null && Date.now() - info.mtimeMs > 5000) await unlink(lock).catch(() => undefined);
+      else await Bun.sleep(20);
+    }
+  }
+  try {
+    return await body();
+  } finally {
+    if (held) await unlink(lock).catch(() => undefined);
+  }
+}
+
 async function pruneOldBaselines(directory: string): Promise<void> {
   const names = await readdir(directory).catch(() => [] as string[]);
   const now = Date.now();
@@ -121,26 +166,39 @@ export async function recordWorktreeBaseline(input: unknown): Promise<void> {
 }
 
 /**
- * Bash の後に呼ぶ。基準より後に増えた worktree のうち `.claude/worktrees/<name>` の外にあるものを返し、
- * 知らせ済みとして記録する（同じ worktree は一度だけ知らせる）。基準が無ければ何も返さない。
+ * Bash の後に呼ぶ。基準より後に増えた worktree のうち `.claude/worktrees/` の外にあるものを返し、
+ * 知らせ済みとして記録する（同じ worktree は一度だけ知らせる）。`worktree` を含まないコマンドの後は返さずに記録だけする。
+ * 基準が無ければ何も返さない。
  */
 export async function strayWorktrees(input: unknown): Promise<{ main: string; stray: string[] } | null> {
   const path = await baselinePath(input);
-  if (path === null) return null;
-  const baseline = await readBaseline(path);
-  if (baseline === null) return null;
-  const worktrees = await listWorktrees(repositoryOf(input));
-  const main = worktrees?.[0];
-  if (worktrees === null || main === undefined) return null;
-  // 消えた worktree は known から外す（同じ場所に作り直したものは新しく増えたものとして見る）
-  const current = new Set(worktrees);
-  const known = baseline.known.filter((worktree) => current.has(worktree));
-  const stray = worktrees
-    .slice(1)
-    .filter((worktree) => !known.includes(worktree) && !isPlacedWorktree(worktree, main));
-  if (stray.length > 0 || known.length !== baseline.known.length)
-    await writeBaseline(path, { known: [...known, ...stray] });
-  return stray.length > 0 ? { main, stray } : null;
+  if (path === null || (await readBaseline(path)) === null) return null;
+  return withLock(path, async () => {
+    const baseline = await readBaseline(path);
+    if (baseline === null) return null;
+    const worktrees = await listWorktrees(repositoryOf(input));
+    const main = worktrees?.[0];
+    if (worktrees === null || main === undefined) return null;
+    // 消えた worktree は known から外す（同じ場所に作り直したものは新しく増えたものとして見る）
+    const current = new Set(worktrees);
+    const known = baseline.known.filter((worktree) => current.has(worktree));
+    const added = worktrees.slice(1).filter((worktree) => !known.includes(worktree));
+    const others = worktrees.slice(1);
+    const stray = mayTouchWorktrees(input)
+      ? added.filter(
+          (worktree) =>
+            !isPlacedWorktree(
+              worktree,
+              main,
+              others.filter((other) => other !== worktree),
+            ),
+        )
+      : [];
+    const next = mayTouchWorktrees(input) ? [...known, ...stray] : [...known, ...added];
+    if (next.length !== baseline.known.length || next.some((entry, index) => entry !== baseline.known[index]))
+      await writeBaseline(path, { known: next });
+    return stray.length > 0 ? { main, stray } : null;
+  });
 }
 
 export function strayWorktreeMessage({ main, stray }: { main: string; stray: readonly string[] }): string {

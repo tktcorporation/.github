@@ -14,7 +14,7 @@
 
 ## 作成場所とベースブランチ
 
-worktree は作業対象の git リポジトリの `.claude/worktrees/` 配下に、origin の default branch から切る。HEAD やトピックブランチから切ると、他の作業の未マージコミットが混入し、CI が無関係なエラーで失敗する。置き場所は hook が確かめる。Bash の前に作成先が外だと読めれば止め、実行後には `git worktree list` で外に増えた worktree を知らせる。`.claude/worktrees/` は主チェックアウト（リポジトリのトップ）直下のものを指すので、worktree の中やサブディレクトリから作るときは絶対パスで書く。
+worktree は作業対象の git リポジトリの `.claude/worktrees/` 配下に、origin の default branch から切る。HEAD やトピックブランチから切ると、他の作業の未マージコミットが混入し、CI が無関係なエラーで失敗する。置き場所は hook が確かめる。Bash の前に作成先が外だと読めれば止め、`worktree` を含むコマンドの実行後には `git worktree list` で外に増えた worktree を知らせる。`.claude/worktrees/` は主チェックアウト（リポジトリのトップ）直下のものを指すので、worktree の中やサブディレクトリから作るときは絶対パスで書く。
 
 `EnterWorktree(name: "タスク名")` を推奨する。`.claude/worktrees/<タスク名>` に作られ、セッション終了時に keep/remove を聞かれる。ただし HEAD ベースで切るため、実行前に下の `git fetch` を行い、HEAD が origin の default branch と一致していることを確認する。
 
