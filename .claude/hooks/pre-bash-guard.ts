@@ -34,6 +34,7 @@ import { dirtyFiles } from './foreign-changes.ts';
 import { isRecord, ownershipFingerprint, projectDirectory, readEditedFiles } from './hook-utils.ts';
 import { prCreateInvocation } from './pr-create-command.ts';
 import { bashPrCreateDenyReason } from './pr-review-gate.ts';
+import { isPlacedWorktree, listWorktrees, recordWorktreeBaseline } from './worktree-placement.ts';
 
 const text = await Bun.stdin.text();
 let input: { session_id?: string; cwd?: string; tool_input?: { command?: string } };
@@ -43,6 +44,8 @@ try {
   process.exit(0);
 }
 const command = input?.tool_input?.command ?? '';
+// worktree の置き場所は実行後に git の状態で確かめる（post-bash-guard）。その比較の基準をセッションの最初に記録する
+await recordWorktreeBaseline(input).catch(() => undefined);
 // 関数宣言にしているのは、never を返すことを呼び出し側の型の絞り込みに効かせるため
 function block(message: string): never {
   console.error(`BLOCKED: ${message}`);
@@ -327,10 +330,15 @@ for (const entry of commands) {
   if (!entry.direct || entry.name !== 'git') continue;
   const target = gitTarget(entry);
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
-  // -b <branch> などの値付きオプションを読み飛ばして作成先を読む。読めない書き方は main と同じく止める
-  const path = worktreeAddDestination(target.args.slice(1))?.replace(/^\.\//u, '');
-  if (path === undefined || !path.startsWith('.claude/worktrees/'))
-    block('worktreeは.claude/worktrees/配下に作成してください。');
+  // 字面で作成先が外と分かるときだけ先に止める。読めない書き方（動的な語、場所の分からない cd など）は通し、
+  // 実行後に post-bash-guard が git の状態で確かめる
+  const destination = worktreeAddDestination(target.args.slice(1));
+  if (destination === undefined || target.directory.kind !== 'known') continue;
+  const main = (await listWorktrees(target.directory.path))?.[0];
+  if (main !== undefined && !isPlacedWorktree(resolve(target.directory.path, destination), main))
+    block(
+      `worktreeは ${join(main, '.claude', 'worktrees', '<name>')} に作成してください（例: git worktree add -b <branch> '${join(main, '.claude', 'worktrees')}/<name>'）。`,
+    );
 }
 const REVERT_SUBCOMMANDS = new Set([
   'restore',

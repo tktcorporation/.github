@@ -22,7 +22,6 @@ describe('env の環境変数の扱い', () => {
 });
 
 /** `git worktree add ...` を解析し、字面から読める作成先を返す。 */
-/** `git worktree add ...` を解析し、字面から読める作成先を返す。 */
 function destination(source: string): string | undefined {
   const result = parseCommands(source, '/work');
   if (result.kind !== 'parsed') throw new Error(`not parsed: ${source}`);
@@ -47,7 +46,7 @@ describe('worktreeAddDestination', () => {
     expect(destination('git worktree add -fBjob .claude/worktrees/j')).toBe('.claude/worktrees/j');
   });
 
-  test('読めない書き方は undefined にする（呼び出し側で止める）', () => {
+  test('読めない書き方は undefined にする（実行後の確認に任せる）', () => {
     expect(destination('git worktree add $DIR')).toBeUndefined();
     expect(destination('git worktree add "$DIR"')).toBeUndefined();
     expect(destination('git worktree add -b topic')).toBeUndefined();
