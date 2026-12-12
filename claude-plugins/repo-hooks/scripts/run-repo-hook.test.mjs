@@ -109,19 +109,57 @@ describe('resolveRepoRoot', () => {
 });
 
 describe('outside-repo-notice', () => {
+  const notice = join(scripts, 'outside-repo-notice.mjs');
+  const runNotice = (input, env = {}) =>
+    spawnSync('node', [notice], { input: typeof input === 'string' ? input : JSON.stringify(input), env: { ...process.env, CLAUDE_PLUGIN_DATA: '', ...env }, encoding: 'utf8' });
+
   test('cwd がリポジトリの外で git・gh や GitHub のツールを使うときだけ、直下のリポジトリへの cd を知らせる', () => {
     const { home, repo } = workspace();
     addRepo(home, 'foreign', 'https://github.com/someone-else/foreign');
     assert.deepEqual(governedChildren(home), [repo]);
     const bash = (cwd, cmd) => noticeFor({ tool_name: 'Bash', cwd, tool_input: { command: cmd } }, {});
-    assert.match(bash(home, 'git push'), new RegExp(`cd ${repo}`));
-    assert.match(bash(home, `cd ${repo} && gh pr create`), /outside the repositories/);
+    assert.ok(bash(home, 'git push').includes(`\`cd ${JSON.stringify(repo)}\``));
+    for (const cmd of [`cd ${repo} && gh pr create`, '/usr/bin/git push', 'bash -c "git push"', 'git;ls', '"git" push', '(gh pr list)']) {
+      assert.match(bash(home, cmd) ?? '', /ran without the repository hooks/, cmd);
+    }
     assert.equal(bash(home, 'ls -la'), null);
     assert.equal(bash(home, 'legit-tool run'), null);
+    assert.equal(bash(home, 'cat .gitignore'), null);
     assert.equal(bash(repo, 'git push'), null);
     assert.match(noticeFor({ tool_name: 'mcp__github__create_pull_request', cwd: home, tool_input: {} }, {}), /cd /);
-    // 直下に hooks を持つリポジトリが無い場所では知らせない
+    // 直下に設定を持つリポジトリが無い場所では知らせない
     assert.equal(bash('/', 'git status'), null);
+  });
+  test('候補が 2 つ以上なら、引用したパスを 1 つずつ並べる', () => {
+    const { home, repo } = workspace({ name: 'a repo' });
+    const other = addRepo(home, 'other');
+    const text = noticeFor({ tool_name: 'Bash', cwd: home, tool_input: { command: 'git push' } }, {});
+    assert.ok(text.includes(`\`cd ${JSON.stringify(repo)}\` or \`cd ${JSON.stringify(other)}\``), text);
+  });
+  test('存在しない cwd・相対パスの cwd では候補を出さない', () => {
+    assert.deepEqual(governedChildren('/nonexistent/place'), []);
+    assert.deepEqual(governedChildren('relative/place'), []);
+    assert.deepEqual(governedChildren(undefined), []);
+  });
+  test('CLI は PreToolUse の additionalContext を毎回、systemMessage をセッションで 1 回出し、読めない入力では何も出さない', () => {
+    const { home } = workspace();
+    const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
+    temps.push(data);
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, session_id: 's1', tool_input: { command: 'git push' } };
+    const first = runNotice(input, { CLAUDE_PLUGIN_DATA: data });
+    assert.equal(first.status, 0);
+    const out = JSON.parse(first.stdout);
+    assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse');
+    assert.match(out.hookSpecificOutput.additionalContext, /cd /);
+    assert.match(out.systemMessage, /repo hooks did not run/);
+    const second = JSON.parse(runNotice(input, { CLAUDE_PLUGIN_DATA: data }).stdout);
+    assert.ok(second.hookSpecificOutput.additionalContext);
+    assert.equal(second.systemMessage, undefined);
+    for (const bad of ['{ broken', 'null', '{}']) {
+      const result = runNotice(bad);
+      assert.equal(result.status, 0, bad);
+      assert.equal(result.stdout, '', bad);
+    }
   });
 });
 
@@ -505,6 +543,14 @@ describe('generate-hooks', () => {
       ],
     });
     assert.deepEqual(out.Stop[0], { hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs', '', '', '', 'stop'], async: true }] });
+  });
+  test('Bash と、Bash に当たらない MCP の matcher へ知らせの hook を 1 つずつ足す', () => {
+    const noticeMatchers = (settingsHooks) =>
+      buildPluginHooks(settingsHooks).hooks.PreToolUse.filter((group) => group.hooks.some((hook) => hook.args?.[0]?.endsWith('outside-repo-notice.mjs'))).map((group) => group.matcher);
+    assert.deepEqual(noticeMatchers({}), ['Bash']);
+    const mcp = '^mcp__.+__create_pull_request$';
+    const groups = [{ matcher: mcp, ...command('a') }, { matcher: mcp, ...command('b') }, { matcher: 'mcp__x|Bash', ...command('c') }, { matcher: 'Write', ...command('d') }];
+    assert.deepEqual(noticeMatchers({ PreToolUse: groups }), ['Bash', mcp]);
   });
   test('扱いを決めていない hook は生成を止める', () => {
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'http', url: 'https://example.com' }] }] }), /only command hooks/);

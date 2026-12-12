@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { firstTimeInSession, governedChildren, ownersFrom, resolveRepoRoots } from './lib.mjs';
 
 /** git か gh をコマンドとして含むか。どのリポジトリかは読まない（知らせるかどうかだけに使う）。 */
-const GIT_OR_GH = /(?:^|[\s;&|(`$])(?:git|gh)(?=\s|$)/;
+const GIT_OR_GH = /(?:^|[\s;&|(`$/"'])(?:git|gh)(?=[\s;&|)"']|$)/;
 
 /** 知らせる文。知らせなくてよければ null。 */
 export function noticeFor(input, env = process.env) {
@@ -22,8 +22,8 @@ export function noticeFor(input, env = process.env) {
   if (resolveRepoRoots(input, owners).length > 0) return null;
   const children = governedChildren(input?.cwd, owners);
   if (children.length === 0) return null;
-  const where = children.map((dir) => `cd ${dir}`).join(' / ');
-  return `The working directory ${input.cwd} is outside the repositories, so their hooks did not check this call. Repository hooks run only when the working directory is inside the repository: run \`${where}\` as its own command first, then repeat the call. (${children.map((dir) => basename(dir)).join(', ')})`;
+  const where = children.map((dir) => `\`cd ${JSON.stringify(dir)}\``).join(' or ');
+  return `This call ran without the repository hooks, because the working directory ${input.cwd} is outside the repositories (${children.map((dir) => basename(dir)).join(', ')}). Repository hooks check a call only when its working directory is inside the repository. Before further git, gh or GitHub tool calls, run ${where} as its own command in the main session; a subagent's working directory goes back after each call, so its calls are checked only by the repository's git pre-push hook and CI.`;
 }
 
 function readStdin() {

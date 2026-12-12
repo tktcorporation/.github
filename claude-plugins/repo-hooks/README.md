@@ -16,11 +16,10 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   イベント・matcher・`if`・`onFailure`・`timeout`・`async`・`asyncRewake`・`statusMessage` はそのまま写し、command だけを
   `node ${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs <matcher> <onFailure> <if> <元の command>` に置き換える。
   matcher の判定、結果のまとめ方、`onFailure: "block"` の扱いは、Claude Code 自身がプラグインの hook として処理する。
-  ほかに、Bash と、配布元が PreToolUse で見る MCP のツールの matcher へ `scripts/outside-repo-notice.mjs` を足す（下の「対象のリポジトリ」）。
+  ほかに、Bash と、配布元が PreToolUse で見る MCP のツールの matcher（`mcp__` を含み Bash に当たらないもの）へ `scripts/outside-repo-notice.mjs` を足す（下の「対象のリポジトリ」）。
 - `scripts/run-repo-hook.mjs` は、入力から対象のリポジトリを決め、**そのリポジトリ自身の設定が同じイベント・matcher・command・
   `onFailure`・`if` の hook を持つときだけ**、リポジトリを `CLAUDE_PROJECT_DIR` にして `sh -c <command>` で実行する。stdout・stderr・終了コードはそのまま返す。
-  作業ディレクトリは入力の `cwd`（リポジトリの外ならリポジトリの最上位）にし、stdin の入力の `cwd` もその作業ディレクトリに書き換えて渡す。
-  Bash のツールの入力だけは、コマンドが走る場所を表すので元の `cwd` のまま渡す。
+  作業ディレクトリは入力の `cwd`（ファイルのパスで決めたときはリポジトリの最上位）にし、stdin の入力の `cwd` もその作業ディレクトリにそろえて渡す。
   - 配布がまだ届いていないリポジトリや、hook を外したり条件を変えたりしたリポジトリでは何もしない。動くのは、配布元とリポジトリの
     両方に同じ形である hook だけになる（matcher の省略・空文字・`*` は同じものとして比べる）。
   - 止められたら（SIGTERM・SIGINT・SIGHUP）、子を孫プロセスごと止める。子が終われば、孫プロセスが残っていてもすぐ終える。
@@ -37,7 +36,7 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 - コマンドの文字列（`cd`・`git -C` の行き先）や、ツールの入力のリポジトリ名からは推し量らない。推し量ると、書き方の数だけ取り違える
   経路ができ、取り違えると別のリポジトリの検査が代わりに走る。
 - `cwd` がリポジトリの外のまま git・gh や GitHub のツールを使うと、どの hook も動かない。そのときは `scripts/outside-repo-notice.mjs` が、
-  `cwd` の直下にある hooks を持つリポジトリへの `cd` を、Claude には毎回（`additionalContext`）、利用者にはセッションで 1 回
+  `cwd` の直下にある設定（`.claude/settings.json` か `settings.local.json`）を持つリポジトリへの `cd` を、Claude には毎回（`additionalContext`）、利用者にはセッションで 1 回
   （`systemMessage`）知らせる。止めはしない。リポジトリの外の操作の最後の守りは、リポジトリ側の git の pre-push と CI の必須チェックになる。
 - 実行するのは、`origin` が `github.com/tktcorporation/` か、クラウド環境の git の中継（`localhost` か `127.0.0.1` の `/git/tktcorporation/` か `/git/github.com/tktcorporation/`、
   `api.anthropic.com/v1/code/agent-proxy/git/github.com/tktcorporation/`）のリポジトリだけ
@@ -71,6 +70,12 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 - ラッパーが SIGKILL で止められると、子とその下のプロセスは止められずに残る。
 - hook 1 つごとに node のプロセスが 1 つ起動し、対象のリポジトリを判定し直す。その時間は写した `timeout` の中に入る。
 - `cwd` がリポジトリの外のときの `Stop` などは、どのリポジトリの hook も動かさない。
+- `cd` が次の呼び出しへ持ち越されるのはメインのセッションで、行き先が作業ディレクトリの中のときだけ。サブエージェントの Bash は
+  呼び出しごとに作業ディレクトリへ戻るので、リポジトリの外から始まるサブエージェントの git・gh は hooks を通らない（`cd <repo> && git push` と
+  1 つのコマンドに書いても、hook の入力の `cwd` は呼び出しを始めたときの場所になる）。その操作の守りはリポジトリの git の pre-push と
+  CI の必須チェックになる。
+- 知らせは git・gh の語と配布元の MCP の matcher で出すかを決めるだけで、どのリポジトリかは読まない。`echo use git` のように
+  実行しない語でも出ることがあり、変数やスクリプトの中で git を呼ぶ書き方では出ない。
 - `/cd` でリポジトリへ移ったセッションでは、Claude Code 自身もリポジトリの hooks を読むので二重に動きうる。
 - エラーの表示には `[plugin:repo-hooks]` が付く。
 - Linux と macOS だけで動く（`sh` とプロセスグループを使う）。

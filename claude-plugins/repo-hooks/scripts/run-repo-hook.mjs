@@ -70,12 +70,11 @@ function readStdin() {
 }
 
 /**
- * 子へ渡す入力。Claude Code 自身がリポジトリの hooks を動かすときは cwd がリポジトリの中なので、入力の cwd も
- * 実行する作業ディレクトリにそろえる（配布する hook は入力の cwd から作業ツリーを決める）。Bash だけは、コマンドの
- * 中の相対の cd を実際の cwd から解く必要があるので書き換えない。
+ * 子へ渡す入力。Claude Code 自身がリポジトリの hooks を動かすときは cwd がリポジトリの中なので、ファイルのパスで
+ * リポジトリを決めたときは、入力の cwd も実行する作業ディレクトリにそろえる（配布する hook は入力の cwd から作業ツリーを決める）。
  */
 export function inputForChild(input, raw, cwd) {
-  if (input?.tool_name === 'Bash' || input?.cwd === cwd) return raw;
+  if (input?.cwd === cwd) return raw;
   return Buffer.from(JSON.stringify({ ...input, cwd }));
 }
 
