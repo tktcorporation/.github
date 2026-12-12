@@ -40,9 +40,9 @@ import { handleCrashes, list, say, writeError, writeHookOutput } from './message
 export function decide({ input, matcher, onFailure, condition = '', command, env = process.env }) {
   const event = input?.hook_event_name;
   const errors = [];
-  // Claude Code 自身が動かしているリポジトリは、設定を読めなくても触らない。
+  // Claude Code 自身がフォルダの hooks を動かしているセッションでは、どのリポジトリも触らない。
+  if (nativeHooksActive(env.CLAUDE_PROJECT_DIR, env)) return { nothing: 'Claude Code runs the folder hooks in this session' };
   const owners = ownersFrom(env);
-  const notNative = (root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env);
   const block = onFailure === 'block';
   // 信頼しないコミットの設定は、止める hook を消したり条件を変えたり、設定ごと消して対象から外れたりできる。
   // 止める hook は、設定の有無と中身を読む前に、対象になりうるリポジトリを確かめる。
@@ -52,13 +52,13 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
     const [unreadable] = unreadableRepoPaths(input);
     if (unreadable) return { skip: say`git could not read the repository at ${unreadable}`, block };
     const candidates = [...new Set([...candidateRepoRoots(input, owners), ...resolveRepoRoots(input, owners)])];
-    for (const root of candidates.filter(notNative)) {
+    for (const root of candidates) {
       const reason = untrustedReason(root);
       if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
       checked.add(root);
     }
   }
-  const live = resolveRepoRoots(input, owners).filter(notNative);
+  const live = resolveRepoRoots(input, owners);
   const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
   if (errors.length > 0) return { skip: list(errors, '; '), block };

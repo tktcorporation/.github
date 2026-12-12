@@ -65,6 +65,11 @@ function repoChainFrom(toplevel) {
   return chain;
 }
 
+function chainOf(path) {
+  const top = toplevelOf(path);
+  return top ? repoChainFrom(top) : [];
+}
+
 function hasRepoSettings(root) {
   return ['settings.json', 'settings.local.json'].some((name) => existsSync(join(root, '.claude', name)));
 }
@@ -75,10 +80,6 @@ function hasRepoSettings(root) {
  * 推し量らない。推し量ると、書き方の数だけ取り違える経路ができるため。
  */
 function rootsFrom(input, pick) {
-  const chainOf = (path) => {
-    const top = toplevelOf(path);
-    return top ? repoChainFrom(top) : [];
-  };
   const fromCwd = pick(chainOf(input?.cwd));
   if (fromCwd.length > 0) return fromCwd;
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
@@ -94,11 +95,14 @@ export function resolveRepoRoots(input, owners = DEFAULT_OWNERS) {
 }
 
 /**
- * resolveRepoRoots と同じ決め方でたどる並びのうち、設定の有無によらない許可した owner のリポジトリすべて。
- * 止める hook は、どれかの信頼しないコミットが設定を消して対象を親へずらしても黙って通らないよう、設定を読む前にこれらを確かめる。
+ * cwd とファイルのツールが触るパスのそれぞれからたどる並びのうち、設定の有無によらない許可した owner のリポジトリすべて。
+ * 止める hook は、どれかの信頼しないコミットが設定を消して対象を親や別のパスのリポジトリへずらしても黙って通らないよう、
+ * 設定を読む前にこれらを確かめる。resolveRepoRoots の「cwd で選べなければファイルのパス」という切り替えは
+ * 設定の有無で変わるので、ここでは切り替えず、どちらの並びも確かめる。
  */
 export function candidateRepoRoots(input, owners = DEFAULT_OWNERS) {
-  return rootsFrom(input, (chain) => chain.filter((root) => isAllowedRepo(root, owners)));
+  const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
+  return [...new Set([input?.cwd, toolInput.file_path, toolInput.notebook_path, toolInput.path].flatMap((path) => chainOf(path).filter((root) => isAllowedRepo(root, owners))))];
 }
 
 /**
@@ -208,22 +212,18 @@ function realpathOrNull(path) {
 }
 
 /**
- * Claude Code が同じリポジトリの hooks を既に自分で読んでいるか。セッションを始めたディレクトリが
- * このリポジトリ（かその worktree の本体）で、そこに設定があれば、hooks は Claude Code 自身が
- * 実行しているので中継すると二重になる。
+ * Claude Code がこのセッションでフォルダの hooks を自分で読んでいるか。セッションを始めたディレクトリに設定があれば、
+ * Claude Code はその hooks をセッションの間ずっと動かす（cd した先のリポジトリでも、入力の cwd はそこを指す）。
+ * そのセッションで中継すると、同じリポジトリでは二重に動き、別のリポジトリでは Claude Code 自身の決め方と
+ * 中継の決め方が混ざるので、リポジトリによらず中継しない。
  * CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS は公開の文書に無い環境変数で、claude.ai のプロジェクトの
  * クラウドのセッションで 0 になっているのを確かめた（その環境はフォルダの設定を適用しないと settings の文書の
- * 「Settings in cloud sessions」にある）。0 のときは、セッションのディレクトリがリポジトリでも読んでいないものとして扱う。
+ * 「Settings in cloud sessions」にある）。0 のときは、セッションのディレクトリに設定があっても読んでいないものとして扱う。
  */
-export function nativeHooksActive(root, projectDir, env = process.env) {
+export function nativeHooksActive(projectDir, env = process.env) {
   if (!projectDir || env.CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS === '0') return false;
   const project = realpathOrNull(projectDir);
-  const repo = realpathOrNull(root);
-  if (!project || !repo || !hasRepoSettings(project)) return false;
-  if (project === repo) return true;
-  const projectCommon = git(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const repoCommon = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  return Boolean(projectCommon && repoCommon && realpathOrNull(projectCommon) === realpathOrNull(repoCommon));
+  return Boolean(project && hasRepoSettings(project));
 }
 
 /** settings.json と settings.local.json の hooks を合わせる。disableAllHooks は local が優先する。 */

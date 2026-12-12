@@ -246,23 +246,16 @@ describe('readHooks', () => {
 });
 
 describe('nativeHooksActive', () => {
-  test('セッションを始めたディレクトリがそのリポジトリなら二重に動かさない', () => {
+  test('セッションを始めたディレクトリに設定があれば、Claude Code 自身が hooks を動かしている', () => {
     const { home, repo } = workspace();
-    assert.equal(nativeHooksActive(repo, repo, {}), true);
-    assert.equal(nativeHooksActive(repo, home, {}), false);
-    assert.equal(nativeHooksActive(repo, undefined, {}), false);
-  });
-  test('worktree はその本体で始めたセッションなら Claude Code 自身が動かす', () => {
-    const { home, repo } = workspace();
-    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init']);
-    const tree = join(home, 'tree');
-    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', tree]);
-    assert.equal(nativeHooksActive(tree, repo, {}), true);
+    assert.equal(nativeHooksActive(repo, {}), true);
+    assert.equal(nativeHooksActive(home, {}), false);
+    assert.equal(nativeHooksActive(undefined, {}), false);
   });
   test('セッションがフォルダの設定を読まないと分かるときは、Claude Code は動かしていないものとして扱う', () => {
     const { repo } = workspace();
-    assert.equal(nativeHooksActive(repo, repo, { CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' }), false);
-    assert.equal(nativeHooksActive(repo, repo, {}), true);
+    assert.equal(nativeHooksActive(repo, { CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' }), false);
+    assert.equal(nativeHooksActive(repo, {}), true);
   });
 });
 
@@ -668,6 +661,41 @@ describe('decide', () => {
     const unreadable = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env });
     assert.equal(unreadable.block, true);
     assert.match(str(unreadable.skip), /git could not read the repository/);
+  });
+  test('Claude Code がフォルダの hooks を動かすセッションでは、別のリポジトリへ移っても信頼しないサブモジュールでも何もしない', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const lib = join(home, 'lib');
+    execFileSync('git', ['init', '-q', lib]);
+    commit(lib, 'init');
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
+    const mod = join(repo, 'mod');
+    gitIn(mod, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/lib');
+    gitIn(mod, 'config', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/9/head');
+    assert.ok(decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
+    const other = addRepo(home, 'other');
+    writeFileSync(join(other, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate')] } }));
+    assert.ok(decide({ input: stopInput(other), matcher: '', onFailure: '', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
+    // フォルダの設定を読まないセッションなら止める
+    const skipped = decide({ input: stopInput(mod), matcher: '', onFailure: 'block', command: 'gate', env: { CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS: '0' } });
+    assert.equal(skipped.block, true);
+    assert.match(str(skipped.skip), /refs\/pull\/9\/head/);
+  });
+  test('cwd が信頼できるリポジトリでも、止める hook はファイルのパスの並びのリポジトリすべての信頼を確かめる', () => {
+    const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command('gate', { onFailure: 'block' }) }] } });
+    const lib = join(home, 'lib');
+    execFileSync('git', ['init', '-q', lib]);
+    commit(lib, 'init');
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'mod']);
+    const mod = join(repo, 'mod');
+    gitIn(mod, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/lib');
+    gitIn(mod, 'config', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/9/head');
+    const plain = join(home, 'plain');
+    execFileSync('git', ['init', '-q', plain]);
+    gitIn(plain, 'remote', 'add', 'origin', 'https://github.com/tktcorporation/plain');
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: plain, tool_input: { file_path: join(mod, 'a.txt') } };
+    const skipped = decide({ input, matcher: 'Write', onFailure: 'block', command: 'gate', env });
+    assert.equal(skipped.block, true);
+    assert.match(str(skipped.skip), /refs\/pull\/9\/head/);
   });
   test('入れ子のサブモジュールの中でも、いちばん上の親を git が読めなければ止める hook は通さない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
