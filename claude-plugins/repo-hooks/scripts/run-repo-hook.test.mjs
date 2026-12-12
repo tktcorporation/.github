@@ -139,6 +139,8 @@ describe('outside-repo-notice', () => {
     assert.equal(bash(home, 'cat .gitignore'), null);
     assert.equal(bash(repo, 'git push'), null);
     assert.match(str(noticeFor({ tool_name: 'mcp__github__create_pull_request', cwd: home, tool_input: {} }, {})), /cd /);
+    // matcher に別のツールが混ざっていても、MCP 以外のツールには知らせない
+    assert.equal(noticeFor({ tool_name: 'Write', cwd: home, tool_input: { file_path: join(home, 'x') } }, {}), null);
     // 直下に設定を持つリポジトリが無い場所では知らせない
     assert.equal(bash('/', 'git status'), null);
   });

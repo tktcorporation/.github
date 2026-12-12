@@ -17,7 +17,9 @@ const GIT_OR_GH = /(?:^|[\s;&|(`$/"'])(?:git|gh)(?=[\s;&|)"']|$)/;
 
 /** 知らせる文。知らせなくてよければ null。 */
 export function noticeFor(input, env = process.env) {
-  if (input?.tool_name === 'Bash' && !GIT_OR_GH.test(String(input?.tool_input?.command ?? ''))) return null;
+  const tool = String(input?.tool_name ?? '');
+  if (tool === 'Bash' ? !GIT_OR_GH.test(String(input?.tool_input?.command ?? '')) : !tool.startsWith('mcp__')) return null;
+  // MCP のツールを見る matcher に Write など別のツールが混ざっていても、知らせるのは git・gh と MCP のツールだけ。
   // Claude Code 自身がフォルダの hooks を動かすセッションでは中継しないので、cd しても変わらない。
   if (nativeHooksActive(env.CLAUDE_PROJECT_DIR, env)) return null;
   const owners = ownersFrom(env);
