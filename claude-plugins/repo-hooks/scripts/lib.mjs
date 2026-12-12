@@ -41,13 +41,16 @@ function existingDirectory(path) {
  * 返り値は { root }（作業ツリーの中）、{ outside }（リポジトリの外か、.git の中・bare など作業ツリーでない場所）、
  * { unreadable }（git がリポジトリを読めなかった。git が無い、safe.directory で拒まれる、設定が壊れているなど）。
  */
+const OUTSIDE_REPOSITORY = /^fatal: not a git repository \(or any (?:of the )?parent/m;
+
 export function locate(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return { outside: true };
   const dir = existingDirectory(resolve(path));
   if (!dir) return { outside: true };
-  // 「リポジトリの外」は git の決まった文で見分ける（LC_ALL=C で英語に固定する）。それ以外の失敗は読めなかったものとする。
+  // 「リポジトリの外」は、git が親をたどって見つけられなかったときの決まった文で見分ける（LC_ALL=C で英語に固定する）。
+  // 「not a git repository: <gitdir>」（.git が指す先が消えた worktree・サブモジュール）を含め、それ以外の失敗は読めなかったものとする。
   const inside = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
-  if (inside.status !== 0) return /not a git repository/.test(inside.stderr ?? '') ? { outside: true } : { unreadable: dir };
+  if (inside.status !== 0) return OUTSIDE_REPOSITORY.test(inside.stderr ?? '') ? { outside: true } : { unreadable: dir };
   if (inside.stdout.trim() !== 'true') return { outside: true };
   const root = git(dir, ['rev-parse', '--show-toplevel']);
   return root ? { root } : { unreadable: dir };

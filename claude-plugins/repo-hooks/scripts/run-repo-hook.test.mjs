@@ -406,6 +406,16 @@ describe('decide', () => {
     assert.equal(viaPath.block, true);
     assert.match(str(viaPath.skip), /git could not read the repository/);
   });
+  test('.git が指す先の消えた worktree は外ではなく読めないものとして扱い、止める hook は通さない', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const wt = join(home, 'wt');
+    commit(repo, 'init');
+    gitIn(repo, 'worktree', 'add', '-q', wt);
+    rmSync(join(repo, '.git', 'worktrees'), { recursive: true, force: true });
+    const skipped = decide({ input: stopInput(wt), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.equal(skipped.block, true);
+    assert.match(str(skipped.skip), /git could not read the repository/);
+  });
   test('サブモジュールの中では親の hook を動かさず、git が読めなければ止める hook は通さない', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
     const lib = join(home, 'lib');
