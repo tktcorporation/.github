@@ -50,6 +50,10 @@ describe('parseDeliberation', () => {
     record.precedents[0].url = 'https://news.ycombinator.com/item?id=1';
     record.precedents[1].url = 'https://news.ycombinator.com/item?id=2&utm_source=x';
     expect(parseDeliberation(record).ok).toBe(true);
+    const ports = clone();
+    ports.precedents[0].url = 'https://docs.source9.dev:8443/page';
+    ports.precedents[1].url = 'https://docs.source9.dev/page';
+    expect(parseDeliberation(ports).ok).toBe(true);
   });
 
   test('IP アドレスの出典は通さない', () => {

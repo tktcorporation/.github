@@ -114,7 +114,8 @@ export function sourceKey(url: URL): string {
     .filter(([key]) => !TRACKING_PARAM.test(key))
     .sort(([a, av], [b, bv]) => a.localeCompare(b) || av.localeCompare(bv));
   const query = params.length === 0 ? '' : `?${new URLSearchParams(params).toString()}`;
-  return `${hostOf(url)}${url.pathname.replace(/\/+$/u, '')}${query}`;
+  const port = url.port === '' ? '' : `:${url.port}`;
+  return `${hostOf(url)}${port}${url.pathname.replace(/\/+$/u, '')}${query}`;
 }
 
 /** 推奨案が、ユーザーに聞かずに進めてよい条件。どれか 1 つでも外れたら聞く。 */

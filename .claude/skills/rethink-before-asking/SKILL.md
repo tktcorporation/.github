@@ -106,7 +106,7 @@ bun "$CLAUDE_PROJECT_DIR"/.claude/hooks/record-pr-review.ts checkpoint asked --d
 
 PR 作成後の外部指摘の往復では、`record-pr-feedback.ts <asked|replan> --deliberation <記録ファイル> "<診断と方針>"`（クラウドのコネクタ経由では `cloud-pr-feedback` の `consult` に `deliberation` を渡す）で記録する。
 
-どの記録コマンドも、記録の指紋を振り返りのメモに残し、前の振り返り・相談で使った記録の使い回しを拒否する。状況が変わったら見直し直して新しい記録を作る。
+どの記録コマンドも、記録の指紋をメモに残し、同じ経路で前に使った記録の使い回しを拒否する（PR 作成前の振り返りは振り返りの記録を、外部指摘の相談は前の相談を見る）。状況が変わったら見直し直して新しい記録を作る。
 
 ## 検査できること、できないこと
 
