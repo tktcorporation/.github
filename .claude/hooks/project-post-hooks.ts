@@ -24,8 +24,8 @@ export async function runProjectPostHooks(directory: string): Promise<void> {
     cwd: root,
     dot: true,
   })) {
-    // フックのそばに置くテストは実行しない
-    if (/\.test\.ts$/u.test(path)) continue;
+    // フックのそばに置くテストと、dot: true で拾ってしまう隠しファイル（macOS の ._* など）は実行しない
+    if (/\.test\.ts$/u.test(path) || /(^|\/)\.[^/]*$/u.test(path)) continue;
     const child = Bun.spawn([path.endsWith('.sh') ? 'bash' : 'bun', join(root, path)], {
       cwd: root,
       env: process.env,

@@ -471,8 +471,9 @@ for (const entry of commands) {
 }
 // `.claude/` 配下を辿るため dot: true が必要（Bun 1.2 系の Glob は既定で dotdir をスキップする）
 for await (const path of new Glob('.claude/hooks/project/*.{ts,sh}').scan({ cwd: root, dot: true })) {
-  // フックのそばに置くテストは実行しない（bun で直接走らせると失敗し、ここで止めてしまう）
-  if (/\.test\.ts$/u.test(path)) continue;
+  // フックのそばに置くテスト（bun で直接走らせると失敗し、ここで止めてしまう）と、
+  // dot: true で拾ってしまう隠しファイル（macOS の ._* など）は実行しない
+  if (/\.test\.ts$/u.test(path) || /(^|\/)\.[^/]*$/u.test(path)) continue;
   await run(path);
 }
 // 同じ作業ツリーへの push が並ぶと同じ警告が繰り返されるため、重複を除いて 1 個にまとめる。
