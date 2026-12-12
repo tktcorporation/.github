@@ -12,6 +12,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "",
               "",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/prompt-router.ts"
             ]
           }
@@ -29,6 +30,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Bash",
               "",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/pre-bash-guard.ts"
             ]
           },
@@ -38,6 +40,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Bash",
+              "",
               "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/pre-bash-timing.ts"
             ]
@@ -54,6 +57,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Write|Edit",
               "",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/protect-config.ts"
             ],
             "statusMessage": "Checking if file is a protected config..."
@@ -65,6 +69,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Write|Edit",
               "",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/rule-authoring-guard.ts"
             ]
           },
@@ -74,6 +79,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Write|Edit",
+              "",
               "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/track-edits.ts"
             ]
@@ -90,6 +96,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "^mcp__.+__(?:github_)?create_pull_request$",
               "block",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/require-pr-self-review-mcp.ts"
             ],
             "onFailure": "block"
@@ -108,6 +115,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Bash",
               "",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/post-bash-timing.ts"
             ]
           },
@@ -117,6 +125,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Bash",
+              "",
               "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/post-bash-guard.ts"
             ]
@@ -133,6 +142,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Write|Edit",
               "",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/track-edits.ts"
             ]
           },
@@ -142,6 +152,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Write|Edit",
+              "",
               "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/docs-lifecycle-guard.ts"
             ],
@@ -154,6 +165,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Write|Edit",
               "",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/post-edit-guard.ts"
             ]
           },
@@ -163,6 +175,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "Write|Edit",
+              "",
               "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/post-lint.ts"
             ],
@@ -182,6 +195,7 @@
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
               "",
               "",
+              "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/stop-verify.ts"
             ],
             "statusMessage": "Running lint + test verification before completion..."
@@ -191,6 +205,7 @@
             "command": "node",
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs",
+              "",
               "",
               "",
               "bun \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/run-or-skip-for-cursor.ts .claude/hooks/stop-pr-comments.ts"

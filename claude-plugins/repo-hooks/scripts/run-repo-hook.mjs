@@ -9,12 +9,14 @@
 // 2. そのリポジトリ自身の設定が同じ hook を持つときだけ、リポジトリを CLAUDE_PROJECT_DIR にして実行する。
 // 3. stdin をそのまま渡し、stdout・stderr・終了コードをそのまま返す。
 //
-// 使い方: node run-repo-hook.mjs <matcher> <onFailure> <command>
-//   onFailure は配布元の hook の onFailure（block か空文字）。動かせなかったときに止めるかを決める。
+// 使い方: node run-repo-hook.mjs <matcher> <onFailure> <if> <command>
+//   matcher・onFailure・if は配布元の hook の値（無ければ空文字）。リポジトリ側の hook と同じものかを比べる。
+//   onFailure が block の hook を動かせなかったときは、exit 1 で失敗として返し、止めるかどうかは
+//   Claude Code に任せる（イベントごとの扱い、Stop や async で効かないことも含めて Claude Code が決める）。
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,10 +26,10 @@ import { declaresHandler, isInside, nativeHooksActive, ownersFrom, resolveRepoRo
  * 入力と引数から、何をするかを決める。実行はしない。
  * 返り値は { run: { root, cwd } } か { skip: 理由, block: 止めるか } か { nothing: 理由 }。
  */
-export function decide({ input, matcher, onFailure, command, env = process.env }) {
+export function decide({ input, matcher, onFailure, condition = '', command, env = process.env }) {
   const event = input?.hook_event_name;
   const errors = [];
-  const roots = resolveRepoRoots(input, ownersFrom(env)).filter((root) => declaresHandler(root, event, matcher, command, errors));
+  const roots = resolveRepoRoots(input, ownersFrom(env)).filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   const block = onFailure === 'block';
   if (roots.length === 0) {
     // 設定を読めないリポジトリは、hook を持つかどうかも分からない。
@@ -37,7 +39,7 @@ export function decide({ input, matcher, onFailure, command, env = process.env }
   if (live.length === 0) return { nothing: 'Claude Code runs this repository hook itself' };
   if (live.length > 1) {
     const names = live.map((root) => basename(root)).join(', ');
-    return { skip: `this call touches several repositories with this hook (${names}); run it separately in each repository`, block };
+    return { skip: `could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
   }
   const [root] = live;
   const reason = untrustedReason(root);
@@ -48,9 +50,10 @@ export function decide({ input, matcher, onFailure, command, env = process.env }
 
 function log(record, env) {
   const dataDir = env.CLAUDE_PLUGIN_DATA;
-  if (!dataDir || !existsSync(dataDir)) return;
+  if (!dataDir) return;
   const file = join(dataDir, 'run-repo-hook.log');
   try {
+    mkdirSync(dataDir, { recursive: true });
     if (existsSync(file) && statSync(file).size > 256 * 1024) truncateSync(file, 0);
     appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...record })}\n`);
   } catch {
@@ -58,16 +61,28 @@ function log(record, env) {
   }
 }
 
-/** 同じ知らせは同じセッションで 1 回だけ出す。記録先が無ければ毎回出す。 */
+const NOTICE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * 同じ知らせは同じセッションで 1 回だけ出す（1 回のツールの呼び出しで hook の数だけ同じ理由が出ないように、
+ * 理由ごとにまとめる）。記録先が無ければ毎回出す。セッションの記録は 7 日で消す。
+ */
 function firstTimeInSession(text, input, env) {
   const dataDir = env.CLAUDE_PLUGIN_DATA;
   if (!dataDir || typeof input?.session_id !== 'string') return true;
-  const dir = join(dataDir, 'notices');
-  const key = createHash('sha256').update(`${input.session_id}\n${text}`).digest('hex');
-  const marker = join(dir, key);
+  const notices = join(dataDir, 'notices');
+  const session = createHash('sha256').update(input.session_id).digest('hex');
+  const dir = join(notices, session);
+  const marker = join(dir, createHash('sha256').update(text).digest('hex'));
   try {
     if (existsSync(marker)) return false;
-    mkdirSync(dir, { recursive: true });
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+      for (const entry of readdirSync(notices)) {
+        const old = join(notices, entry);
+        if (Date.now() - statSync(old).mtimeMs > NOTICE_TTL_MS) rmSync(old, { recursive: true, force: true });
+      }
+    }
     writeFileSync(marker, '');
   } catch {
     // 記録できなければ毎回出す
@@ -93,9 +108,9 @@ function childEnv(root, env) {
 }
 
 async function main() {
-  const [matcher, onFailure, command] = process.argv.slice(2);
+  const [matcher, onFailure, condition, command] = process.argv.slice(2);
   if (typeof command !== 'string' || command === '') {
-    process.stderr.write('usage: run-repo-hook.mjs <matcher> <onFailure> <command>\n');
+    process.stderr.write('usage: run-repo-hook.mjs <matcher> <onFailure> <if> <command>\n');
     process.exit(1);
   }
   const env = process.env;
@@ -109,16 +124,16 @@ async function main() {
     process.exit(1);
   }
 
-  const decision = decide({ input, matcher, onFailure, command, env });
+  const decision = decide({ input, matcher, onFailure, condition, command, env });
   log({ event: input?.hook_event_name, command, ...decision }, env);
   if (decision.nothing) process.exit(0);
   if (decision.skip) {
-    const text = `repo hook did not run (${command}): ${decision.skip}`;
     if (decision.block) {
-      // 配布元で失敗したら止める hook を動かせなかったので、失敗したときと同じく止める。
-      process.stderr.write(`${text}\n`);
-      process.exit(2);
+      // 失敗したら止める hook を動かせなかったので、失敗として返す。止めるかは onFailure に従って Claude Code が決める。
+      process.stderr.write(`repo hook did not run (${command}): ${decision.skip}\n`);
+      process.exit(1);
     }
+    const text = `repo hooks did not run: ${decision.skip}`;
     if (firstTimeInSession(text, input, env)) process.stdout.write(`${JSON.stringify({ systemMessage: text })}\n`);
     process.exit(0);
   }

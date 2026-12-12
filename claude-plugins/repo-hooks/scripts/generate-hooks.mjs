@@ -9,7 +9,7 @@
 //   node claude-plugins/repo-hooks/scripts/generate-hooks.mjs          書き出す
 //   node claude-plugins/repo-hooks/scripts/generate-hooks.mjs --check  ずれていれば失敗する（CI）
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +20,16 @@ const OUTPUT = join(pluginRoot, 'hooks/hooks.json');
 
 /** そのまま写すフィールド。ほかのフィールドは扱いを決めていないので、生成を止めて気付けるようにする。 */
 const COPIED = ['statusMessage', 'onFailure', 'timeout', 'async', 'asyncRewake', 'if'];
+
+// ファイルのツールの if で「dir/**」のような相対パスは、セッションの作業ディレクトリを基準に当たる（hooks の文書）。
+// クラウドのスレッドはリポジトリの外で始まるので、リポジトリのファイルに当たらなくなる。/ を含まない型（*.ts）と、
+// 「**/」「/」「~/」で始まる型は場所によらない。
+function ifWorksOutsideRepo(rule) {
+  const file = /^(?:Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep)\((.*)\)$/.exec(rule.trim());
+  if (!file) return true;
+  const pattern = file[1];
+  return !pattern.includes('/') || /^(?:\*\*\/|\/|~\/)/.test(pattern);
+}
 
 export function buildPluginHooks(settingsHooks) {
   const hooks = {};
@@ -41,12 +51,15 @@ export function buildPluginHooks(settingsHooks) {
           if (/\$\{(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA|user_config\.)/.test(hook.command)) {
             throw new Error(`${at}: write $CLAUDE_PROJECT_DIR without braces; braced placeholders are replaced before the hook reaches the repository`);
           }
+          if (typeof hook.if === 'string' && !ifWorksOutsideRepo(hook.if)) {
+            throw new Error(`${at}: if "${hook.if}" is matched against the session's working directory, which is outside the repository in cloud threads; start the path with **/`);
+          }
           const unknown = Object.keys(hook).filter((key) => !['type', 'command', ...COPIED].includes(key));
           if (unknown.length > 0) throw new Error(`${at}: unsupported keys ${unknown.join(', ')}`);
           const entry = {
             type: 'command',
             command: 'node',
-            args: ['${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs', matcher, hook.onFailure ?? '', hook.command],
+            args: ['${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs', matcher, hook.onFailure ?? '', hook.if ?? '', hook.command],
           };
           for (const key of COPIED) if (key in hook) entry[key] = hook[key];
           return entry;
@@ -76,4 +89,12 @@ function main() {
   console.log(previous === next ? 'hooks.json unchanged' : 'wrote claude-plugins/repo-hooks/hooks/hooks.json');
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// symlink 越しに起動されても main を動かす（動かないと --check が何もせずに成功する）。
+const isEntry = (() => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+if (isEntry) main();

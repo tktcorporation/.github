@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 export const DEFAULT_OWNERS = ['tktcorporation'];
 
 export function ownersFrom(env) {
-  return env.REPO_HOOKS_BRIDGE_OWNERS ? env.REPO_HOOKS_BRIDGE_OWNERS.split(',').map((owner) => owner.trim()).filter(Boolean) : DEFAULT_OWNERS;
+  return env.REPO_HOOKS_OWNERS ? env.REPO_HOOKS_OWNERS.split(',').map((owner) => owner.trim()).filter(Boolean) : DEFAULT_OWNERS;
 }
 
 function git(dir, args) {
@@ -87,8 +87,9 @@ function settingsRootOf(path, owners) {
  * 入力の cwd がそうしたリポジトリの中なら、それだけを返す（別のリポジトリを触るときも、Claude Code と同じく
  * セッションのディレクトリの設定で動かす）。cwd がリポジトリの外なら、ツールが触るパスと、Bash のコマンドの中の
  * すべての cd・git -C の行き先（相対パス・~・$HOME も解決する）から集める。どれも無ければ、cwd の直下で
- * 設定を持ち許可した owner の git リポジトリがちょうど 1 つならそれを返す（スレッドは /home/user で始まり、
- * リポジトリはその直下に置かれるため）。
+ * 設定を持ち許可した owner の git リポジトリをすべて返す（スレッドは /home/user で始まり、リポジトリはその直下に
+ * 置かれるため）。ツールの入力が GitHub のリポジトリ（owner と repo、repository_full_name）を名指しするときは、
+ * origin がそのリポジトリのものに絞る。決まらず 2 つ以上残れば、呼び出し側が動かせなかったものとして扱う。
  */
 export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, home = process.env.HOME) {
   const cwd = input?.cwd;
@@ -111,11 +112,21 @@ export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, home = process.
   } catch {
     return [];
   }
-  const repos = children
+  let repos = children
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
     .map((entry) => join(cwd, entry.name))
     .filter((dir) => existsSync(join(dir, '.git')) && hasRepoSettings(dir) && isAllowedRepo(dir, owners));
-  return repos.length === 1 ? [git(repos[0], ['rev-parse', '--show-toplevel']) ?? repos[0]] : [];
+  const named = namedGitHubRepo(toolInput);
+  if (named) repos = repos.filter((dir) => repoOfRemote(git(dir, ['remote', 'get-url', 'origin'])) === named);
+  return repos.map((dir) => git(dir, ['rev-parse', '--show-toplevel']) ?? dir);
+}
+
+/** MCP の GitHub のツールなどが名指しするリポジトリ（owner/repo を小文字で）。無ければ null。 */
+function namedGitHubRepo(toolInput) {
+  const full = typeof toolInput.repository_full_name === 'string' ? toolInput.repository_full_name : null;
+  const pair = typeof toolInput.owner === 'string' && typeof toolInput.repo === 'string' ? `${toolInput.owner}/${toolInput.repo}` : null;
+  const name = full ?? pair;
+  return name && /^[^/\s]+\/[^/\s]+$/.test(name) ? name.toLowerCase() : null;
 }
 
 /** 対象のリポジトリが 1 つに決まればそれを、決まらなければ null を返す。 */
@@ -172,12 +183,9 @@ function realpathOrNull(path) {
  * Claude Code が同じリポジトリの hooks を既に自分で読んでいるか。セッションを始めたディレクトリが
  * このリポジトリ（かその worktree の本体）で、そこに設定があれば、hooks は Claude Code 自身が
  * 実行しているので中継すると二重になる。
- */
-/**
- * Claude Code が同じリポジトリの hooks を既に自分で読んでいるか。セッションを始めたディレクトリが
- * このリポジトリ（かその worktree の本体）で、そこに設定があれば、hooks は Claude Code 自身が
- * 実行しているので中継すると二重になる。セッションがフォルダの設定を読まないと環境変数
- * （CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS=0）で分かるときは、読んでいないものとして扱う。
+ * CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS は公開の文書に無い環境変数で、claude.ai のプロジェクトの
+ * クラウドのセッションで 0 になっているのを確かめた（その環境はフォルダの設定を適用しないと settings の文書の
+ * 「Settings in cloud sessions」にある）。0 のときは、セッションのディレクトリがリポジトリでも読んでいないものとして扱う。
  */
 export function nativeHooksActive(root, projectDir, env = process.env) {
   if (!projectDir || env.CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS === '0') return false;
@@ -218,11 +226,27 @@ export function readHooks(root, errors = []) {
  * プラグインの hooks.json は配布元（tktcorporation/.github）の設定から作るので、配布が遅れていたり
  * 独自に変えていたりするリポジトリでは、そのリポジトリが持つ hook だけを動かす。
  */
-export function declaresHandler(root, event, matcher, command, errors = []) {
+export function declaresHandler(root, event, matcher, command, errors = [], fields = {}) {
   const groups = readHooks(root, errors)[event] ?? [];
   return groups.some(
-    (group) => (group?.matcher ?? '') === (matcher ?? '') && Array.isArray(group?.hooks) && group.hooks.some((hook) => hook?.type === 'command' && hook.command === command),
+    (group) =>
+      sameMatcher(group?.matcher, matcher) &&
+      Array.isArray(group?.hooks) &&
+      group.hooks.some(
+        (hook) =>
+          hook?.type === 'command' &&
+          hook.command === command &&
+          // 条件を絞ったり止め方を変えたりしたリポジトリでは、配布元の条件のまま動かさない。
+          (hook.onFailure ?? '') === (fields.onFailure ?? '') &&
+          (hook.if ?? '') === (fields.if ?? ''),
+      ),
   );
+}
+
+/** matcher の省略・空文字・"*" はどれも全部に当たる（hooks の文書）。 */
+function sameMatcher(a, b) {
+  const all = (value) => value === undefined || value === null || value === '' || value === '*';
+  return all(a) ? all(b) : a === b;
 }
 
 export function isInside(path, root) {

@@ -339,6 +339,19 @@ describe('declaresHandler', () => {
   });
 });
 
+describe('declaresHandler（条件と止め方）', () => {
+  test('matcher の省略・空文字・"*" は同じものとして比べる', () => {
+    const { repo } = workspace({ hooks: { Stop: [{ matcher: '*', ...command('stop') }] } });
+    assert.equal(declaresHandler(repo, 'Stop', '', 'stop'), true);
+  });
+  test('リポジトリ側で onFailure や if を変えた hook は、配布元の hook と別物として扱う', () => {
+    const { repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('gate', { if: 'Bash(git push *)' }) }] } });
+    assert.equal(declaresHandler(repo, 'PreToolUse', 'Bash', 'gate', [], {}), false);
+    assert.equal(declaresHandler(repo, 'PreToolUse', 'Bash', 'gate', [], { if: 'Bash(git push *)', onFailure: 'block' }), false);
+    assert.equal(declaresHandler(repo, 'PreToolUse', 'Bash', 'gate', [], { if: 'Bash(git push *)' }), true);
+  });
+});
+
 describe('decide', () => {
   const env = { CLAUDE_PROJECT_DIR: '/nonexistent' };
   const stopInput = (cwd) => ({ hook_event_name: 'Stop', cwd });
@@ -365,14 +378,25 @@ describe('decide', () => {
     const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: `cd ${repo} && cd ${other}` } };
     const blocked = decide({ input, matcher: 'Bash', onFailure: 'block', command: 'gate', env });
     assert.equal(blocked.block, true);
-    assert.match(blocked.skip, /several repositories .*other.*sample|several repositories .*sample.*other/);
-    assert.equal(decide({ input, matcher: 'Bash', onFailure: '', command: 'gate', env }).block, false);
+    assert.match(blocked.skip, /could not tell which repository .*(other.*sample|sample.*other)/);
     // 片方だけが hook を持つなら、そちらで動かす
     writeFileSync(join(other, '.claude', 'settings.json'), JSON.stringify({ hooks: {} }));
     assert.deepEqual(decide({ input, matcher: 'Bash', onFailure: 'block', command: 'gate', env }).run?.root, repo);
   });
+  test('cwd の直下に同じ hook を持つリポジトリが 2 つ以上あり決まらないときは動かさず、名指しの GitHub リポジトリがあれば絞る', () => {
+    const hooks = { PreToolUse: [{ matcher: 'mcp__github__create_pull_request', ...command('gate', { onFailure: 'block' }) }] };
+    const { home, repo } = workspace({ hooks });
+    workspace({ hooks, home, name: 'other', remote: 'https://github.com/tktcorporation/other' });
+    const input = (tool_input) => ({ hook_event_name: 'PreToolUse', tool_name: 'mcp__github__create_pull_request', cwd: home, tool_input });
+    const args = { matcher: 'mcp__github__create_pull_request', onFailure: 'block', command: 'gate', env };
+    const undecided = decide({ ...args, input: input({}) });
+    assert.equal(undecided.block, true);
+    assert.match(undecided.skip, /could not tell which repository/);
+    assert.equal(decide({ ...args, input: input({ owner: 'tktcorporation', repo: 'sample' }) }).run?.root, repo);
+    assert.equal(decide({ ...args, input: input({ repository_full_name: 'TKTcorporation/Sample' }) }).run?.root, repo);
+  });
   test('信用しないリポジトリでは動かさず、onFailure:block の hook なら止める', () => {
-    const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
+    const { home, repo } = workspace({ hooks: { Stop: [command('x', { onFailure: 'block' })] } });
     commit(repo, 'base');
     gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
     const skipped = decide({ input: stopInput(home), matcher: '', onFailure: 'block', command: 'x', env });
@@ -399,7 +423,7 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
   test('stdout・stderr・終了コードをそのまま返し、リポジトリを CLAUDE_PROJECT_DIR にして入力をそのまま渡す', () => {
     const cmd = `node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const i=JSON.parse(s);process.stdout.write([process.env.CLAUDE_PROJECT_DIR,process.cwd(),i.cwd,i.tool_input.command].join("|"));process.stderr.write("err");process.exit(2)})'`;
     const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command(cmd) }] } });
-    const result = run(['Bash', '', cmd], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
+    const result = run(['Bash', '', '', cmd], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
     assert.equal(result.status, 2);
     assert.equal(result.stdout, [repo, repo, home, 'ls'].join('|'));
     assert.equal(result.stderr, 'err');
@@ -407,39 +431,41 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
   test('$CLAUDE_PROJECT_DIR はリポジトリとして sh が展開する', () => {
     const cmd = 'printf %s "$CLAUDE_PROJECT_DIR"/.claude';
     const { home, repo } = workspace({ hooks: { Stop: [command(cmd)] } });
-    assert.equal(run(['', '', cmd], { hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home }).stdout, `${repo}/.claude`);
+    assert.equal(run(['', '', '', cmd], { hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home }).stdout, `${repo}/.claude`);
   });
-  test('動かせなかった hook は、onFailure:block なら exit 2 で止め、ほかは同じセッションで 1 回だけ知らせる', () => {
-    const { home, repo } = workspace({ hooks: { Stop: [command('x')] } });
+  test('動かせなかった hook は、onFailure:block なら失敗（exit 1）として返し、ほかは同じセッションで 1 回だけ知らせる', () => {
+    const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Bash', ...command('x', { onFailure: 'block' }) }], Stop: [command('x')] } });
     commit(repo, 'base');
     gitIn(repo, 'config', `branch.${gitIn(repo, 'symbolic-ref', '--short', 'HEAD')}.merge`, 'refs/pull/3/head');
     const input = { hook_event_name: 'Stop', cwd: home, session_id: 's1' };
-    const blocked = run(['', 'block', 'x'], input, { CLAUDE_PROJECT_DIR: home });
-    assert.equal(blocked.status, 2);
+    const blocked = run(['Bash', 'block', '', 'x'], { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: home, tool_input: { command: 'ls' } }, { CLAUDE_PROJECT_DIR: home });
+    assert.equal(blocked.status, 1);
     assert.match(blocked.stderr, /repo hook did not run \(x\)/);
     const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
     temps.push(data);
-    const first = run(['', '', 'x'], input, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data });
+    const first = run(['', '', '', 'x'], input, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data });
     assert.equal(first.status, 0);
     assert.match(JSON.parse(first.stdout).systemMessage, /refs\/pull\/3\/head/);
-    assert.equal(run(['', '', 'x'], input, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data }).stdout, '');
+    assert.equal(run(['', '', '', 'x'], input, { CLAUDE_PROJECT_DIR: home, CLAUDE_PLUGIN_DATA: data }).stdout, '');
     assert.match(readFileSync(join(data, 'run-repo-hook.log'), 'utf8'), /"skip":/);
   });
   test('リポジトリが持たない hook は何も出さずに成功する', () => {
     const { home } = workspace({ hooks: { Stop: [command('x')] } });
-    const result = run(['', 'block', 'not-declared'], { hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home });
+    const result = run(['', 'block', '', 'not-declared'], { hook_event_name: 'Stop', cwd: home }, { CLAUDE_PROJECT_DIR: home });
     assert.equal(result.status, 0);
     assert.equal(result.stdout, '');
   });
   test('読めない入力は失敗として返す', () => {
-    const result = spawnSync('node', [script, '', '', 'x'], { input: '{ broken', encoding: 'utf8' });
+    const result = spawnSync('node', [script, '', '', '', 'x'], { input: '{ broken', encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /could not read the hook input/);
   });
   test('子が終われば、後ろに残ったプロセスがあってもすぐ終わる', async () => {
-    const cmd = '(sleep 3 &) ; echo ready';
+    // 孫プロセスが stdout を握ったまま残る。ラッパーが stdout の close を待つ作りだと 3 秒かかる。
+    const cmd = 'sleep 3 & echo ready';
     const { home } = workspace({ hooks: { Stop: [command(cmd)] } });
-    const child = spawn('node', [script, '', '', cmd], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'ignore', 'ignore'] });
+    const child = spawn('node', [script, '', '', '', cmd], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'pipe', 'ignore'] });
+    child.stdout.resume();
     child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: home }));
     const started = Date.now();
     assert.equal(await new Promise((r) => child.on('exit', r)), 0);
@@ -448,7 +474,7 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
   test('SIGTERM で止められたら、子のプロセスグループも止める', async () => {
     const cmd = 'sleep 30 & echo $! > child.pid; wait';
     const { home, repo } = workspace({ hooks: { Stop: [command(cmd)] } });
-    const child = spawn('node', [script, '', '', cmd], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'ignore', 'ignore'] });
+    const child = spawn('node', [script, '', '', '', cmd], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'ignore', 'ignore'] });
     child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: home }));
     const pidFile = join(repo, 'child.pid');
     for (let i = 0; i < 50 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
@@ -464,7 +490,7 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     const { home } = workspace({ hooks: { Stop: [command('exit 2')] } });
     const link = join(home, 'linked-plugin');
     symlinkSync(scripts, link);
-    const result = spawnSync('node', [join(link, 'run-repo-hook.mjs'), '', '', 'exit 2'], {
+    const result = spawnSync('node', [join(link, 'run-repo-hook.mjs'), '', '', '', 'exit 2'], {
       input: JSON.stringify({ hook_event_name: 'Stop', cwd: home }),
       env: { ...process.env, CLAUDE_PROJECT_DIR: home },
       encoding: 'utf8',
@@ -485,7 +511,7 @@ describe('generate-hooks', () => {
         {
           type: 'command',
           command: 'node',
-          args: ['${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs', 'Bash', 'block', 'guard "$CLAUDE_PROJECT_DIR"'],
+          args: ['${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs', 'Bash', 'block', 'Bash(git *)', 'guard "$CLAUDE_PROJECT_DIR"'],
           statusMessage: 'm',
           onFailure: 'block',
           timeout: 5,
@@ -493,12 +519,15 @@ describe('generate-hooks', () => {
         },
       ],
     });
-    assert.deepEqual(out.Stop[0], { hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs', '', '', 'stop'], async: true }] });
+    assert.deepEqual(out.Stop[0], { hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs', '', '', '', 'stop'], async: true }] });
   });
   test('扱いを決めていない hook は生成を止める', () => {
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'http', url: 'https://example.com' }] }] }), /only command hooks/);
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'x', args: ['y'] }] }] }), /unsupported keys args/);
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'node ${CLAUDE_PROJECT_DIR}/x.js' }] }] }), /without braces/);
+    const withIf = (rule) => buildPluginHooks({ PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'x', if: rule }] }] });
+    assert.throws(() => withIf('Edit(src/**)'), /start the path with \*\*\//);
+    for (const rule of ['Edit(*.ts)', 'Edit(**/src/**)', 'Edit(/abs/**)', 'Bash(git push *)']) assert.doesNotThrow(() => withIf(rule), rule);
   });
   test('hooks.json は .claude/settings.json から生成したものと一致する', () => {
     const result = spawnSync('node', [join(scripts, 'generate-hooks.mjs'), '--check'], { encoding: 'utf8' });
