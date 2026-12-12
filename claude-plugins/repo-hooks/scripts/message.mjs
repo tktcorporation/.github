@@ -5,7 +5,7 @@
 
 const MAX_VALUE_LENGTH = 120;
 /** JSON.stringify が逃がさないが、文の見え方や区切りを崩す文字。 */
-const UNSAFE = /[`\u0080-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const UNSAFE = /[`\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 
 /** このファイルの関数で作った文。差し込んでも引用し直さない。 */
 class Message {
@@ -56,7 +56,7 @@ export function list(values, separator = ', ') {
  * 引用しても行やコードの区切りを崩す文字を含むパスは例にしない（null）。
  */
 export function cdCommand(dir) {
-  if (/[\u0000-\u001f\u007f-\u009f`\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(dir)) return null;
+  if (/[\u0000-\u001f\u007f-\u009f`\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(dir)) return null;
   return new Message(`\`cd '${dir.replaceAll("'", "'\\''")}'\``);
 }
 

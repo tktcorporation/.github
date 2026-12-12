@@ -100,5 +100,7 @@ describe('message.mjs', () => {
   test('双方向の制御文字と C1 制御文字も逃がし、そのパスでは cd の例を作らない', () => {
     assert.equal(String(say`${'a\u202eb\u0085c\u2066d'}`), '"a\\u202eb\\u0085c\\u2066d"');
     assert.equal(cdCommand('/w/a\u202eb'), null);
+    assert.equal(String(say`${'a\u200fb\u061cc\u200ed'}`), '"a\\u200fb\\u061cc\\u200ed"');
+    assert.equal(cdCommand('/w/a\u200fb'), null);
   });
 });
