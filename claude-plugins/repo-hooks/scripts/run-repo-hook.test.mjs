@@ -640,9 +640,9 @@ describe('decide', () => {
     const skipped = decide({ input, matcher: 'Write', onFailure: 'block', command: 'gate', env });
     assert.equal(skipped.block, true);
     assert.match(str(skipped.skip), /git could not read the repository/);
-    // .git の中のパスは、git が読めるので読めないものとして扱わない
+    // .git の中のパスは、読めないものとして扱わず、そのリポジトリのものとして扱う
     const inside = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(other, '.git', 'config') } };
-    assert.ok(decide({ input: inside, matcher: 'Write', onFailure: 'block', command: 'gate', env }).nothing);
+    assert.deepEqual(decide({ input: inside, matcher: 'Write', onFailure: 'block', command: 'gate', env }), { run: { root: other, cwd: other } });
     writeFileSync(join(other, '.git', 'config'), '[broken\n');
     // cwd がリポジトリの外でも、ファイルのパスのリポジトリを git が読めなければ止める
     const viaPath = decide({ input: { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(other, 'a.txt') } }, matcher: 'Write', onFailure: 'block', command: 'gate', env });
@@ -687,6 +687,36 @@ describe('decide', () => {
     const unreadable = decide({ input: stopInput(deep), matcher: '', onFailure: 'block', command: 'gate', env });
     assert.equal(unreadable.block, true);
     assert.match(str(unreadable.skip), /git could not read the repository/);
+  });
+  test('cwd が .git の中でも、そのリポジトリの hook を動かす', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    for (const cwd of [join(repo, '.git'), join(repo, '.git', 'refs')]) {
+      assert.deepEqual(decide({ input: stopInput(cwd), matcher: '', onFailure: 'block', command: 'gate', env }), { run: { root: repo, cwd } });
+    }
+  });
+  test('サブモジュールの並びの途中のリポジトリの信頼しないコミットが設定を消しても、止める hook は親で動かず失敗として返す', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const inner = join(home, 'inner');
+    execFileSync('git', ['init', '-q', inner]);
+    commit(inner, 'init');
+    const middle = join(home, 'middle');
+    execFileSync('git', ['init', '-q', middle]);
+    commit(middle, 'init');
+    execFileSync('git', ['-C', middle, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'in']);
+    gitIn(middle, 'commit', '-qm', 'add inner');
+    execFileSync('git', ['-C', repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', middle, 'mid']);
+    const mid = join(repo, 'mid');
+    execFileSync('git', ['-C', mid, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init']);
+    gitIn(mid, 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/middle');
+    gitIn(join(mid, 'in'), 'remote', 'set-url', 'origin', 'https://github.com/tktcorporation/inner');
+    // 手元のパスから clone したので origin の ref が HEAD を指す。origin にはまだ無いコミットにする
+    for (const ref of gitIn(mid, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/').split('\n').filter(Boolean)) gitIn(mid, 'update-ref', '-d', ref);
+    gitIn(mid, 'update-ref', 'refs/remotes/origin/main', gitIn(mid, 'rev-parse', 'HEAD~1'));
+    gitIn(mid, 'update-ref', 'refs/remotes/fork/x', gitIn(mid, 'rev-parse', 'HEAD'));
+    const deep = join(mid, 'in');
+    const skipped = decide({ input: stopInput(deep), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.equal(skipped.block, true);
+    assert.match(str(skipped.skip), /refs\/remotes\/fork\/x/);
   });
   test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
     const { repo } = workspace();

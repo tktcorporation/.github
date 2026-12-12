@@ -44,55 +44,61 @@ function existingDirectory(path) {
   }
 }
 
+/**
+ * パスを含む作業ツリーの最上位。.git の中（ワークツリーやサブモジュールの git ディレクトリを含む）は、git が作業ツリーの外と
+ * 答えるので、最初の .git の手前のディレクトリの作業ツリーとして扱う。そこで git や gh を使っても hook を外れないため。
+ */
 function toplevelOf(path) {
   if (typeof path !== 'string' || !isAbsolute(path)) return null;
-  const dir = existingDirectory(path);
+  const parts = path.split(sep);
+  const inGitDir = parts.indexOf('.git');
+  const dir = existingDirectory(inGitDir > 0 ? parts.slice(0, inGitDir).join(sep) || sep : path);
   return dir ? git(dir, ['rev-parse', '--show-toplevel']) : null;
 }
 
-/**
- * 設定を持ち、許可した owner のリポジトリまで、サブモジュールから親へたどる。たどり着かなければ null。
- * 設定を持つサードパーティのサブモジュールは飛ばし、その親の hooks を使う。
- */
-function settingsRootFrom(toplevel, owners, requireSettings = true) {
-  let current = toplevel;
-  for (let depth = 0; current && depth < 10; depth += 1) {
-    if ((!requireSettings || hasRepoSettings(current)) && isAllowedRepo(current, owners)) return current;
-    current = git(current, ['rev-parse', '--show-superproject-working-tree']);
+/** 最上位から、サブモジュールの親へたどったリポジトリの並び（近い順）。 */
+function repoChainFrom(toplevel) {
+  const chain = [];
+  for (let current = toplevel; current && chain.length < 10; current = git(current, ['rev-parse', '--show-superproject-working-tree'])) {
+    chain.push(current);
   }
-  return null;
+  return chain;
 }
 
 function hasRepoSettings(root) {
   return ['settings.json', 'settings.local.json'].some((name) => existsSync(join(root, '.claude', name)));
 }
 
-/** パスを含むリポジトリのうち、設定を持ち許可した owner のもの（サブモジュールなら親をたどる）。 */
-function settingsRootOf(path, owners, requireSettings = true) {
-  const root = toplevelOf(path);
-  return root ? settingsRootFrom(root, owners, requireSettings) : null;
-}
-
 /**
- * イベントの対象のリポジトリの最上位ディレクトリの一覧。どれも設定を持つ許可した owner の git リポジトリ。
- * 入力の cwd（Claude が cd した後のディレクトリ。hooks の文書）がそうしたリポジトリの中なら、それだけを返す。
- * cwd がリポジトリの外なら、ファイルのツールが触るパスのリポジトリを返す。コマンドの文字列やツールの入力の
- * リポジトリ名からは推し量らない。推し量ると、書き方の数だけ取り違える経路ができるため。
+ * cwd のリポジトリの並びから pick で選ぶ。選べなければ、ファイルのツールが触るパスのリポジトリの並びから選ぶ。
+ * 入力の cwd は Claude が cd した後のディレクトリ（hooks の文書）。コマンドの文字列やツールの入力のリポジトリ名からは
+ * 推し量らない。推し量ると、書き方の数だけ取り違える経路ができるため。
  */
-export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, { requireSettings = true } = {}) {
-  const fromCwd = settingsRootOf(input?.cwd, owners, requireSettings);
-  if (fromCwd) return [fromCwd];
+function rootsFrom(input, pick) {
+  const chainOf = (path) => {
+    const top = toplevelOf(path);
+    return top ? repoChainFrom(top) : [];
+  };
+  const fromCwd = pick(chainOf(input?.cwd));
+  if (fromCwd.length > 0) return fromCwd;
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
-  const paths = [toolInput.file_path, toolInput.notebook_path, toolInput.path];
-  return [...new Set(paths.map((path) => settingsRootOf(path, owners, requireSettings)).filter(Boolean))];
+  return [...new Set([toolInput.file_path, toolInput.notebook_path, toolInput.path].flatMap((path) => pick(chainOf(path))))];
 }
 
 /**
- * 設定の有無を見ずに、resolveRepoRoots と同じ決め方で選んだ許可した owner のリポジトリ。止める hook は、
- * 設定を消したコミットでも黙って通らないよう、設定を読む前にこれらの信頼を確かめる。
+ * イベントの対象のリポジトリの最上位ディレクトリの一覧。どれも設定を持つ許可した owner の git リポジトリで、
+ * サブモジュールからは親へたどる（設定を持つサードパーティのサブモジュールは飛ばし、その親の hooks を使う）。
+ */
+export function resolveRepoRoots(input, owners = DEFAULT_OWNERS) {
+  return rootsFrom(input, (chain) => chain.filter((root) => hasRepoSettings(root) && isAllowedRepo(root, owners)).slice(0, 1));
+}
+
+/**
+ * resolveRepoRoots と同じ決め方でたどる並びのうち、設定の有無によらない許可した owner のリポジトリすべて。
+ * 止める hook は、どれかの信頼しないコミットが設定を消して対象を親へずらしても黙って通らないよう、設定を読む前にこれらを確かめる。
  */
 export function candidateRepoRoots(input, owners = DEFAULT_OWNERS) {
-  return resolveRepoRoots(input, owners, { requireSettings: false });
+  return rootsFrom(input, (chain) => chain.filter((root) => isAllowedRepo(root, owners)));
 }
 
 /**
