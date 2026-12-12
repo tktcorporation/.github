@@ -87,8 +87,16 @@ describe('isClaudeArgv', () => {
     expect(isClaudeArgv(['node', '/usr/local/bin/claude', '--resume', 'x'])).toBe(true);
     expect(isClaudeArgv(['/opt/homebrew/bin/node', '/opt/claude-code', '--print'])).toBe(true);
     expect(
-      isClaudeArgv(['/home/u/.local/share/pnpm/global/5/.pnpm/@anthropic-ai+claude-code@2.1.0/node_modules/@anthropic-ai/claude-code/bin/claude.exe']),
+      isClaudeArgv(['/home/u/.local/share/pnpm/global/5/.pnpm/@anthropic-ai+claude-code@2.1.200/node_modules/@anthropic-ai/claude-code/bin/claude.exe']),
     ).toBe(true);
+    expect(
+      isClaudeArgv([
+        '/opt/node22/bin/node',
+        '/home/u/.local/share/pnpm/global/5/.pnpm/@anthropic-ai+claude-code@2.1.100/node_modules/@anthropic-ai/claude-code/cli.js',
+        '--resume',
+      ]),
+    ).toBe(true);
+    expect(isClaudeArgv(['node', '/opt/other/cli.js'])).toBe(false);
     expect(isClaudeArgv(['/opt/other/bin/claude.exe'])).toBe(false);
     expect(isClaudeArgv(['/Users/a/Library/Application Support/Claude/claude-code/2.1.0/claude', '-p'])).toBe(
       true,

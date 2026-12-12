@@ -60,12 +60,13 @@ const SCRIPT_RUNNERS = new Set(['node', 'bun', 'deno']);
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /**
- * ネイティブ版は `.../claude/versions/<版>` を実行ファイルとして起動する。npm パッケージの bin は `bin/claude.exe` で、
- * pnpm の global shim はそれを子プロセスとして起動するので、パッケージ内の `claude.exe` も Claude とする。
+ * ネイティブ版は `.../claude/versions/<版>` を実行ファイルとして起動する。npm パッケージの bin は 2.1.200 以降が
+ * `bin/claude.exe`、それより前は `cli.js` で、pnpm や Volta の global shim はそれを（`cli.js` なら node 経由で）
+ * 子プロセスとして起動するので、パッケージ内のこの 2 つも Claude とする。
  */
 function isClaudeExecutable(path: string): boolean {
   if (CLAUDE_PROGRAMS.has(baseName(path))) return true;
-  if (path.endsWith('/@anthropic-ai/claude-code/bin/claude.exe')) return true;
+  if (/\/@anthropic-ai\/claude-code\/(?:bin\/claude\.exe|cli\.js)$/u.test(path)) return true;
   return path.includes('/claude/versions/') && /^\d+(?:\.\d+)*$/u.test(baseName(path));
 }
 
