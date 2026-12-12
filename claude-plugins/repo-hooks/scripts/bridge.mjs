@@ -151,7 +151,8 @@ function shellPath(match, cwd, home) {
 
 /**
  * イベントの対象になるリポジトリの最上位ディレクトリを決める。ツールが触るパス、Bash の cd・git -C の行き先、
- * 入力の cwd の順に見て、最初に git リポジトリに当たったものを使う（そこに設定が無ければ何もしない）。
+ * 入力の cwd の順に見て、最初に設定を持つ git リポジトリに当たったものを使う。設定の無いリポジトリへ cd しても、
+ * セッションの cwd のリポジトリの hooks は動く（Claude Code もセッションを始めたディレクトリの設定で動く）。
  * どれも git リポジトリでなければ、cwd の直下で設定を持ち許可した owner の git リポジトリがちょうど 1 つならそれを使う
  * （スレッドは /home/user で始まり、リポジトリはその直下に置かれるため）。
  */
@@ -169,7 +170,8 @@ export function resolveRepoRoot(input, owners = DEFAULT_OWNERS, home = process.e
   for (const candidate of candidates) {
     const root = toplevelOf(candidate);
     // サブモジュールなら、設定を持つ親のリポジトリの hooks を使う（Claude Code も親の設定で動く）。
-    if (root) return settingsRootFrom(root);
+    const settingsRoot = root ? settingsRootFrom(root) : null;
+    if (settingsRoot) return settingsRoot;
   }
   const cwd = input?.cwd;
   if (typeof cwd !== 'string' || !isAbsolute(cwd) || !existsSync(cwd)) return null;
@@ -429,11 +431,31 @@ function runEntry(entry, root, stdin, event) {
   });
 }
 
-/** Claude Code と同じく、`{` で始まり `}` で終わるものだけを JSON として読む。 */
+/** 出力の項目。複数行の JSON のどれかがこれを持てば、Claude Code は出力を parse 失敗として扱う。 */
+const OUTPUT_FIELDS = ['continue', 'stopReason', 'suppressOutput', 'systemMessage', 'decision', 'reason', 'hookSpecificOutput', 'terminalSequence'];
+
+/**
+ * Claude Code と同じく、`{` で始まり `}` で終わるものだけを JSON として読む。
+ * 各行がそれぞれ JSON の複数行は、出力の項目を持つ行が無ければ素の文字列、あれば parse 失敗にする。
+ */
 export function classifyStdout(text) {
   const trimmed = text.trim();
   if (!trimmed) return { kind: 'empty' };
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return { kind: 'plain', text: trimmed };
+  const lines = trimmed.split('\n').filter((line) => line.trim());
+  if (lines.length > 1) {
+    const parsed = lines.map((line) => {
+      try {
+        return { ok: true, value: JSON.parse(line) };
+      } catch {
+        return { ok: false };
+      }
+    });
+    if (parsed.every((line) => line.ok)) {
+      const setsField = parsed.some(({ value }) => value && typeof value === 'object' && !Array.isArray(value) && OUTPUT_FIELDS.some((key) => key in value));
+      return setsField ? { kind: 'invalid' } : { kind: 'plain', text: trimmed };
+    }
+  }
   try {
     const value = JSON.parse(trimmed);
     if (value && typeof value === 'object' && !Array.isArray(value)) return { kind: 'json', value };
@@ -480,21 +502,49 @@ function hasType(value, type) {
  */
 const BLOCK_WITH_DECISION = new Set(['UserPromptSubmit', 'Stop', 'SubagentStop', 'PostToolUse', 'PostToolUseFailure', 'PostToolBatch']);
 
+/** JSON の出力が止める判断（block・deny）を持つか。 */
+function makesBlockingDecision(json) {
+  const hso = json.hookSpecificOutput;
+  return (
+    json.decision === 'block' ||
+    (hso && typeof hso === 'object' && (hso.permissionDecision === 'deny' || (hso.decision && typeof hso.decision === 'object' && hso.decision.behavior === 'deny')))
+  );
+}
+
 function shortLabel(entry) {
   const text = Array.isArray(entry.args) ? [entry.command, ...entry.args].join(' ') : entry.command;
   return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 }
 
 /** 複数の hook が同じキーを返したときの合わせ方。同じ値ならそのまま、真偽値は OR、配列は連結、それ以外の食い違いは捨てる。 */
-/** 入力・出力を丸ごと差し替える項目。配列（content block）でも食い違う値を合わせると中身が重複するので、合わせない。 */
+/**
+ * 入力・出力を丸ごと差し替える項目。配列（content block）でも合わせると中身が重複するので合わせない。
+ * 食い違ったときは Claude Code と同じく 1 つを使う（設定の順で最後のもの）。差し替えを捨てると、
+ * 秘密を伏せる hook があっても元の値が届いてしまうため。
+ */
 const REPLACEMENT_FIELDS = new Set(['updatedInput', 'updatedToolOutput', 'updatedMCPToolOutput']);
 
+/** 複数の hook の値を連結する文字列の項目と、その上限（Claude Code が 1 回の呼び出しで合計に掛ける上限）。 */
+const JOINED_STRING_FIELDS = { classifierContext: { separator: '\n\n', limit: 2000 }, terminalSequence: { separator: '', limit: Infinity } };
+
+/** キーの順に左右されない JSON の文字列。同じ値かどうかの比較に使う。 */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function combineValues(values, { union = true } = {}) {
-  const distinct = [...new Map(values.map((value) => [JSON.stringify(value), value])).values()];
+  const distinct = [...new Map(values.map((value) => [canonical(value), value])).values()];
   if (distinct.length === 1) return { ok: true, value: distinct[0] };
   if (!union) return { ok: false };
   if (distinct.every((value) => typeof value === 'boolean')) return { ok: true, value: distinct.includes(true) };
-  if (distinct.every(Array.isArray)) return { ok: true, value: [...new Set(distinct.flat().map((v) => JSON.stringify(v)))].map((v) => JSON.parse(v)) };
+  if (distinct.every(Array.isArray)) return { ok: true, value: [...new Map(distinct.flat().map((v) => [canonical(v), v])).values()] };
   return { ok: false };
 }
 
@@ -532,11 +582,15 @@ export function mergeResults(event, results, skipped = [], extraNotices = []) {
     const out = result.timedOut ? { kind: 'empty' } : classifyStdout(result.stdout);
     const blocksOnFailure = entry.onFailure === 'block' && !ON_FAILURE_IGNORED.has(event);
     const failed = result.timedOut || (result.code !== 0 && result.code !== 2) || out.kind === 'invalid';
+    const jsonBlocks = out.kind === 'json' && makesBlockingDecision(out.value);
     if (result.code === 2 && !result.timedOut) {
+      // JSON が止める判断を持つときは、Claude Code と同じくその理由を使い、stderr は使わない（下の JSON の処理で止める）。
       const message = result.stderr.trim() || `repo hook blocked: ${label}`;
       const missingScript = MISSING_SCRIPT_IS_ERROR.has(event) && !result.stdout.trim() && MISSING_SCRIPT.test(result.stderr);
-      if (event === 'PermissionRequest' || missingScript) notices.push(message);
-      else if (!EXIT2_NOT_A_DECISION.has(event)) blockMessages.push(message);
+      if (!jsonBlocks) {
+        if (event === 'PermissionRequest' || missingScript) notices.push(message);
+        else if (!EXIT2_NOT_A_DECISION.has(event)) blockMessages.push(message);
+      }
     } else if (failed && (blocksOnFailure || out.kind !== 'json')) {
       const why = result.timedOut ? 'timed out' : out.kind === 'invalid' ? 'printed invalid JSON' : result.signal ? `was killed by ${result.signal}` : `exited with ${result.code}`;
       const detail = `repo hook ${why}: ${label}${result.stderr.trim() ? `\n${result.stderr.trim().slice(0, 2000)}` : ''}`;
@@ -596,11 +650,21 @@ export function mergeResults(event, results, skipped = [], extraNotices = []) {
   const specific = {};
   for (const [name, values] of Object.entries(collected)) {
     const key = name.replace(/^hso:/, '');
-    const combined = combineValues(values, { union: !(name.startsWith('hso:') && REPLACEMENT_FIELDS.has(key)) });
+    const replacement = name.startsWith('hso:') && REPLACEMENT_FIELDS.has(key);
+    const joined = JOINED_STRING_FIELDS[key];
+    let combined = combineValues(values, { union: !replacement });
+    if (!combined.ok && joined && values.every((value) => typeof value === 'string')) {
+      const distinct = [...new Set(values)];
+      combined = { ok: true, value: distinct.join(joined.separator).slice(0, joined.limit) };
+    }
+    if (!combined.ok && replacement) {
+      notices.push(`repo hooks: ${values.length} hooks returned different ${key}; repo-hooks used the last one in settings order`);
+      combined = { ok: true, value: values[values.length - 1] };
+      // どの書き換えを使ったかを利用者が確かめられるよう、入力の書き換えが食い違ったら許可を確認に上げる。
+      if (key === 'updatedInput' && (!permission || permission === 'allow')) permission = 'ask';
+    }
     if (!combined.ok) {
       notices.push(`repo hooks: ${values.length} hooks returned different ${key}; repo-hooks used none of them`);
-      // どの hook も認めていない元の入力を自動で許可しないよう、許可は確認に下げる。
-      if (key === 'updatedInput' && permission === 'allow') permission = 'ask';
     } else if (name.startsWith('hso:')) {
       specific[key] = combined.value;
     } else {
@@ -644,9 +708,9 @@ export function mergeResults(event, results, skipped = [], extraNotices = []) {
   if (contexts.length > 0) specific.additionalContext = contexts.join('\n\n');
   if (Object.keys(specific).length > 0) output.hookSpecificOutput = { hookEventName: event, ...specific };
 
-  // PreCompact の素の stdout は要約への指示になる。知らせ（systemMessage）しか無いときは指示の方を返す。
-  const onlyNotices = Object.keys(output).every((key) => key === 'systemMessage');
-  const preferPlain = event === 'PreCompact' && plainOut.length > 0 && onlyNotices;
+  // PreCompact の素の stdout は要約への指示になる。Claude Code は PreCompact の systemMessage・continue を捨てるので、
+  // 止める判断が無ければ指示の方を返す。
+  const preferPlain = event === 'PreCompact' && plainOut.length > 0 && output.decision !== 'block';
   const hasJson = Object.keys(output).length > 0 && !preferPlain;
   const stdout = hasJson ? JSON.stringify(output) : plainOut.join('\n\n');
   const blockedByJson = event === 'PreToolUse' || event === 'PermissionRequest' || BLOCK_WITH_DECISION.has(event);

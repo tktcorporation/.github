@@ -28,7 +28,12 @@ jobs:
         run: node scripts/validate-jsonc.mjs
 
       - name: Test Claude Code plugins
-        run: node --test 'claude-plugins/**/*.test.mjs'
+        # node --test はテストが 1 つも見つからなくても成功するので、見つからないときは失敗させる。
+        shell: bash
+        run: |
+          files=(claude-plugins/*/scripts/*.test.mjs)
+          if [ ! -e "${files[0]}" ]; then echo "::error::No plugin tests found"; exit 1; fi
+          node --test "${files[@]}"
 
       - uses: oven-sh/setup-bun@v2
 

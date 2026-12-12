@@ -101,11 +101,13 @@ describe('resolveRepoRoot', () => {
     assert.equal(resolveRepoRoot({ cwd: mod, tool_input: { command: 'git push' } }), repo);
     assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(mod, 'a.ts') } }), repo);
   });
-  test('ツールのパスが設定の無いリポジトリなら、ほかのリポジトリへ回さない', () => {
-    const { home } = workspace();
+  test('ツールのパスや cd の先が設定の無いリポジトリなら、cwd のリポジトリの hooks を使う', () => {
+    const { home, repo } = workspace();
     const bare = join(home, 'bare');
     execFileSync('git', ['init', '-q', bare]);
-    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(bare, 'a.ts') } }), null);
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { file_path: join(bare, 'a.ts') } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: repo, tool_input: { command: `cd ${bare} && gh pr create` } }), repo);
+    assert.equal(resolveRepoRoot({ cwd: home, tool_input: { file_path: join(bare, 'a.ts') } }), repo);
   });
   test('設定が settings.local.json だけでも見つける', () => {
     const { home, repo } = workspace();
@@ -318,14 +320,18 @@ describe('mergeResults', () => {
       hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'old' },
     });
   });
-  test('updatedInput は 1 つの hook だけが返したときに使い、食い違えば捨てて許可を確認に下げる', () => {
+  test('updatedInput が食い違えば設定の順で最後のものを使い、許可を確認にする', () => {
     const upd = (command) =>
       ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command } } }));
     assert.deepEqual(JSON.parse(mergeResults('PreToolUse', [upd('a')]).stdout).hookSpecificOutput.updatedInput, { command: 'a' });
     assert.deepEqual(JSON.parse(mergeResults('PreToolUse', [upd('a'), upd('a')]).stdout).hookSpecificOutput.updatedInput, { command: 'a' });
     const both = JSON.parse(mergeResults('PreToolUse', [upd('a'), upd('b')]).stdout);
-    assert.deepEqual(both.hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'ask' });
-    assert.match(both.systemMessage, /2 hooks returned different updatedInput/);
+    assert.deepEqual(both.hookSpecificOutput, { hookEventName: 'PreToolUse', permissionDecision: 'ask', updatedInput: { command: 'b' } });
+    assert.match(both.systemMessage, /2 hooks returned different updatedInput; repo-hooks used the last one/);
+    const noDecision = (command) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command } } }));
+    assert.equal(JSON.parse(mergeResults('PreToolUse', [noDecision('a'), noDecision('b')]).stdout).hookSpecificOutput.permissionDecision, 'ask');
+    const deny = ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' } }));
+    assert.equal(JSON.parse(mergeResults('PreToolUse', [upd('a'), upd('b'), deny]).stdout).hookSpecificOutput.permissionDecision, 'deny');
   });
   test('PermissionRequest の許可が食い違えば判断を返さず、拒否は理由と interrupt をまとめる', () => {
     const decide = (decision) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } }));
@@ -385,13 +391,43 @@ describe('mergeResults', () => {
     assert.equal(wrong.hookSpecificOutput, undefined);
     assert.match(wrong.systemMessage, /wrong type/);
   });
-  test('食い違う出力の差し替えは配列でも合わせずに捨てる', () => {
+  test('食い違う出力の差し替えは配列でも合わせず、設定の順で最後のものを使う', () => {
     const json = (hso) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', ...hso } }));
     const merged = JSON.parse(
       mergeResults('PostToolUse', [json({ updatedToolOutput: [{ type: 'text', text: 'a' }] }), json({ updatedToolOutput: [{ type: 'text', text: 'b' }] })]).stdout,
     );
-    assert.equal(merged.hookSpecificOutput, undefined);
+    assert.deepEqual(merged.hookSpecificOutput.updatedToolOutput, [{ type: 'text', text: 'b' }]);
     assert.match(merged.systemMessage, /different updatedToolOutput/);
+  });
+  test('キーの順だけが違う値は同じ値として扱う', () => {
+    const json = (updatedToolOutput) => ok(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput } }));
+    const merged = JSON.parse(mergeResults('PostToolUse', [json({ a: 1, b: 2 }), json({ b: 2, a: 1 })]).stdout);
+    assert.deepEqual(merged.hookSpecificOutput.updatedToolOutput, { a: 1, b: 2 });
+    assert.equal(merged.systemMessage, undefined);
+  });
+  test('classifierContext は連結して 2,000 文字で切り、terminalSequence はすべて出す', () => {
+    const json = (hso, top = {}) => ok(JSON.stringify({ ...top, hookSpecificOutput: { hookEventName: 'PostToolUse', ...hso } }));
+    const merged = JSON.parse(mergeResults('PostToolUse', [json({ classifierContext: 'a' }), json({ classifierContext: 'b'.repeat(3000) })]).stdout);
+    assert.equal(merged.hookSpecificOutput.classifierContext.length, 2000);
+    assert.ok(merged.hookSpecificOutput.classifierContext.startsWith('a\n\nbbb'));
+    const bells = JSON.parse(mergeResults('Stop', [ok(JSON.stringify({ terminalSequence: '\u0007' })), ok(JSON.stringify({ terminalSequence: '\u001b]0;t\u0007' }))]).stdout);
+    assert.equal(bells.terminalSequence, '\u0007\u001b]0;t\u0007');
+  });
+  test('各行が JSON の複数行は、出力の項目が無ければ素の文字列、あれば parse 失敗', () => {
+    assert.equal(classifyStdout('{"log":1}\n{"log":2}').kind, 'plain');
+    assert.equal(classifyStdout('{"log":1}\n{"decision":"block"}').kind, 'invalid');
+    const gate = { entry: { command: 'gate', onFailure: 'block' }, code: 0, stdout: '{"log":1}\n{"log":2}', stderr: '', timedOut: false };
+    assert.equal(mergeResults('PreToolUse', [gate]).stdout, '');
+  });
+  test('exit 2 で JSON が止める判断を持つときは、その理由だけを使う', () => {
+    const r = { entry: { command: 'x' }, code: 2, stdout: JSON.stringify({ decision: 'block', reason: 'json reason' }), stderr: 'stderr reason', timedOut: false };
+    assert.deepEqual(JSON.parse(mergeResults('Stop', [r]).stdout), { decision: 'block', reason: 'json reason' });
+    const pre = { ...r, stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'json reason' } }) };
+    assert.equal(JSON.parse(mergeResults('PreToolUse', [pre]).stdout).hookSpecificOutput.permissionDecisionReason, 'json reason');
+  });
+  test('PreCompact は ほかの子が JSON を返しても素の指示を返す', () => {
+    const merged = mergeResults('PreCompact', [ok('keep the plan'), ok(JSON.stringify({ suppressOutput: true }))]);
+    assert.equal(merged.stdout, 'keep the plan');
   });
   test('PreCompact の素の stdout はそのまま返す', () => {
     assert.deepEqual(mergeResults('PreCompact', [ok('keep the plan')]), { exitCode: 0, stdout: 'keep the plan', stderr: '' });

@@ -14,9 +14,12 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
 リポジトリの hooks を同じ入力で実行して結果をまとめて返す。
 
 - 対象のリポジトリ: ツールが触るファイル、Bash の先頭の `cd` と `git -C` の行き先（相対パス・`~`・`$HOME` も
-  解決する）、`cwd` の順に探し、最初に当たった git リポジトリにする。サブモジュールなら、設定を持つ親のリポジトリにする。どれも git リポジトリでなければ、`cwd` の直下で `.claude/settings.json`
+  解決する）、`cwd` の順に探し、最初に当たった設定を持つ git リポジトリにする。サブモジュールなら、設定を持つ親の
+  リポジトリにする。設定の無いリポジトリを触っても、`cwd` のリポジトリの hooks が動く（Claude Code もセッションを
+  始めたディレクトリの設定で動く）。どれにも当たらなければ、`cwd` の直下で `.claude/settings.json`
   （か `settings.local.json`）を持ち、下の owner に当たるリポジトリがちょうど 1 つならそれにする。
-- 実行するのは、`origin` が `github.com/tktcorporation/` のリポジトリだけ（`REPO_HOOKS_BRIDGE_OWNERS` で変えられる）。
+- 実行するのは、`origin` が `github.com/tktcorporation/` か、クラウド環境の git の中継（`localhost` の
+  `/git/tktcorporation/`）のリポジトリだけ（owner は `REPO_HOOKS_BRIDGE_OWNERS` で変えられる）。
   hooks はチェックアウト中の作業ツリーの設定から読むので、そのリポジトリの別ブランチを checkout すると、
   そのブランチの hooks が動く。
 - セッションをそのリポジトリ（かその worktree の本体）で始めたときは、Claude Code 自身が hooks を
@@ -27,9 +30,10 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   `decision: "block"`、それ以外は exit 2。Claude Code と同じく、Stop・SubagentStop では `onFailure` を無視し、
   PermissionRequest・Notification などでは exit 2 を判断として扱わない。
 - 権限の判断は deny > defer > ask > allow の強い方を返す。複数の hook が同じ項目に食い違う値
-  （`updatedInput` など）を返したときは、どれも使わずに知らせる。入力・出力の差し替え
-  （`updatedInput`・`updatedToolOutput`・`updatedMCPToolOutput`）は配列でも合わせないので、
-  食い違ったときはツールの元の出力が Claude に届く。
+  を返したときは、どれも使わずに知らせる。ただし入力・出力の差し替え（`updatedInput`・`updatedToolOutput`・
+  `updatedMCPToolOutput`）は、Claude Code と同じく 1 つ（設定の順で最後のもの）を使い、入力の差し替えが
+  食い違ったときは許可を確認にする。`classifierContext` は連結して 2,000 文字で切り、`terminalSequence` は
+  すべて出す。
 - 子の timeout は 570 秒を上限にする（プラグイン側の 600 秒より先に切るため）。中継が止められたときは、
   子を孫プロセスごと止める。
 - 判断は `${CLAUDE_PLUGIN_DATA}/bridge.log` に 1 行ずつ残る（発火の確認用）。
@@ -42,11 +46,12 @@ SubagentStart、SubagentStop、Stop、StopFailure、PreCompact、PostCompact）�
 
 - SessionEnd（hooks 全体で 1.5 秒の持ち時間しかない）、WorktreeCreate・WorktreeRemove（git の既定の
   動作を置き換えてしまう）、FileChanged（matcher が監視するファイルを決める）など、上の一覧に無いイベント。
-- `command` 以外の型の hook と、`if` を持つ hook（権限ルールの書式を評価しないため、飛ばして知らせる）。
+- `command` 以外の型の hook。ツールのイベントで `if` を持つ hook も、権限ルールの書式を評価しないため飛ばして
+  知らせる（ほかのイベントでは Claude Code と同じく、`if` を持つ hook を実行しない）。
 - `async` の hook は起動するだけで、出力（`additionalContext`・`systemMessage`）は Claude に届かない。
   `asyncRewake` も `async` と同じに扱い、終わっても Claude を起こさない。
-- 複数の hook の `additionalContext` は 1 つにつないで返すので、Claude Code の 1 hook あたりの上限
-  （10,000 文字）を合計で超えると、Claude には先頭だけが渡る。
+- 複数の hook の `additionalContext`・`systemMessage` は 1 つにつないで返すので、Claude Code の 1 hook あたりの
+  上限（10,000 文字）を合計で超えると、先頭だけが渡る。
 - 対象のリポジトリはツールの入力のパスか `cwd` で決めるので、パスを持たないツール（MCP など）の hook は、
   `cwd` の直下に許可した owner のリポジトリが 2 つ以上あると動かない。
 - `/cd` でリポジトリへ移ったセッションでは、Claude Code 自身もリポジトリの hooks を読むので二重に動きうる。
