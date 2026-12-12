@@ -141,6 +141,10 @@ describe('isClaudeScriptCommand', () => {
     expect(isClaudeScriptCommand('node /usr/local/bin/claude', files())).toBe(false);
     expect(isClaudeScriptCommand('node server.js claude', files('server.js'))).toBe(false);
     expect(isClaudeScriptCommand('node', files())).toBe(false);
+    const runtime = '/Users/a/Library/Application Support/node/bin/node';
+    expect(
+      isClaudeScriptCommand(`${runtime} /usr/local/bin/claude --resume x`, files('/usr/local/bin/claude'), runtime),
+    ).toBe(true);
     expect(isClaudeScriptCommand('node /opt/Claude', files('/opt/Claude'))).toBe(false);
     expect(isClaudeScriptCommand('node /a /a/b/claude', files('/a', '/a/b/claude'))).toBe(false);
   });

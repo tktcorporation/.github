@@ -100,11 +100,16 @@ function isRegularFile(path: string): boolean {
 export function isClaudeScriptCommand(
   command: string,
   isFile: (path: string) => boolean = isRegularFile,
+  runtime?: string,
 ): boolean {
   const line = command.trim();
   // runtime が process.title を書き換えていると、1 行は `claude ...` になる
   if (CLAUDE_PROGRAMS.has(line.split(/\s/u, 1)[0] ?? '')) return true;
-  const rest = line.replace(/^\S+\s+/u, '');
+  // runtime の argv[0]（macOS の `ps -o comm=`）が分かれば、空白を含んでもその分だけ先頭から外す
+  const rest =
+    runtime !== undefined && line.startsWith(`${runtime} `)
+      ? line.slice(runtime.length + 1).trimStart()
+      : line.replace(/^\S+\s+/u, '');
   if (rest === line || !rest.startsWith('/')) return false;
   const scripts: string[] = [];
   for (let end = rest.indexOf(' '); ; end = rest.indexOf(' ', end + 1)) {
@@ -150,7 +155,7 @@ export function isClaudeProcess(pid: number): boolean {
   if (isClaudeArgv([comm])) return true;
   if (!SCRIPT_RUNNERS.has(baseName(comm))) return false;
   const command = psField(pid, 'command');
-  return command !== null && isClaudeScriptCommand(command);
+  return command !== null && isClaudeScriptCommand(command, isRegularFile, comm);
 }
 
 // Claude が Linux で保存する procStart は /proc/<pid>/stat の starttime（field 22）。
