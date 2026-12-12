@@ -629,20 +629,20 @@ export function worktreeAddPath(args: readonly (string | undefined)[]): string |
   const positionals: string[] = [];
   for (let index = 0; index < args.length; index++) {
     const value = args[index];
-    if (value === undefined) return undefined;
+    // 動的な語と glob を含む語は、シェルが展開して語の数や中身が変わる（`.[.]` が `..` に、
+    // 値の glob が別の `--reason` になって作成先を飲み込む）ので、字面で判定しない
+    if (value === undefined || /[*?[]/u.test(value)) return undefined;
     if (WORKTREE_ADD_FLAGS.has(value) || value.startsWith('--reason=')) continue;
     if (WORKTREE_ADD_VALUE_OPTIONS.has(value)) {
-      if (args[++index] === undefined) return undefined;
+      const optionValue = args[++index];
+      if (optionValue === undefined || /[*?[]/u.test(optionValue)) return undefined;
       continue;
     }
     if (value.startsWith('-')) return undefined;
     positionals.push(value);
   }
   if (positionals.length < 1 || positionals.length > 2) return undefined;
-  const [path] = positionals;
-  // glob を含む語はシェルが展開する（`.[.]` が `..` になりうる）ので、字面で判定しない
-  if (path === undefined || /[*?[]/u.test(path)) return undefined;
-  return normalizeRelative(path);
+  return normalizeRelative(positionals[0]);
 }
 
 function normalizeRelative(path: string | undefined): string | undefined {

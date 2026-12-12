@@ -51,6 +51,8 @@ describe('worktreeAddPath', () => {
     expect(worktreeAddPath(['.claude/worktrees/.[.]/.[.]/empty'])).toBeUndefined();
     expect(worktreeAddPath(['.claude/worktrees/.?/.?/empty'])).toBeUndefined();
     expect(worktreeAddPath(['.claude/worktrees/*'])).toBeUndefined();
+    expect(worktreeAddPath(['--lock', '--reason', '--[ar]*', '.claude/worktrees/y', '../evil'])).toBeUndefined();
+    expect(worktreeAddPath(['-b', 't*', '.claude/worktrees/y'])).toBeUndefined();
     // 位置引数の数が合わない
     expect(worktreeAddPath(['-b', 'topic'])).toBeUndefined();
     expect(worktreeAddPath(['.claude/worktrees/a', 'HEAD', 'extra'])).toBeUndefined();
