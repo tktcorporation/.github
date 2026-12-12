@@ -51,7 +51,7 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   - origin のブランチとは、origin と同じ GitHub リポジトリを指すリモートの名前の下の `refs/remotes/<リモート>/*` と、`FETCH_HEAD` のうち
     そのリポジトリのブランチ・タグの行。それ以外の `refs/remotes/*`・`refs/pull/*`、`refs/heads/` 以外から写した ref、origin と別のリポジトリを指すリモートの
     fetch の refspec が写す先の ref（`refs/fork/*` など名前空間によらない）、`refs/pull/*` や別のリポジトリを追うブランチに載るコミットは
-    信頼しない。途中のマージ・cherry-pick・revert が取り込むコミット（`MERGE_HEAD` など）も HEAD のものとして確かめる。
+    信頼しない。途中のマージ・cherry-pick・revert・rebase が取り込むコミット（`MERGE_HEAD` など）も HEAD のものとして確かめる。
     手元で作って未 push のコミットは動かす。
 - セッションをそのリポジトリ（かその worktree の本体）で始め、Claude Code 自身が hooks を読んでいるときは何もしない。
 

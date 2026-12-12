@@ -268,10 +268,10 @@ function fetchHeads(root) {
 }
 
 /**
- * 途中のマージ・cherry-pick・revert が取り込もうとしているコミット（この worktree の MERGE_HEAD など）。
+ * 途中のマージ・cherry-pick・revert・rebase が取り込もうとしているコミット（この worktree の MERGE_HEAD など）。
  */
 function pendingHeads(root) {
-  return ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].flatMap((name) => {
+  return ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'].flatMap((name) => {
     const file = git(root, ['rev-parse', '--path-format=absolute', '--git-path', name]);
     if (!file || !existsSync(file)) return [];
     return readFileSync(file, 'utf8').split('\n').map((line) => line.trim()).filter((line) => /^[0-9a-f]{40,64}$/.test(line));
@@ -349,7 +349,7 @@ export function untrustedReason(root) {
   }
   const not = trusted.map((ref) => `^${ref}`).join('\n');
   // 取り込み後に消えたオブジェクトは無いものとして扱う。確かめられないときは動かさない。
-  // 途中のマージ・cherry-pick・revert が取り込むコミットは HEAD にまだ無いが、作業ツリーには入っている。
+  // 途中のマージ・cherry-pick・revert・rebase が取り込むコミットは HEAD にまだ無いが、作業ツリーには入っている。
   const tips = [head, ...pendingHeads(root)];
   const unpushedList = gitWithInput(root, ['rev-list', '--ignore-missing', '--stdin', ...tips], `${not}\n`);
   if (unpushedList === null) return say`git could not list the commits of HEAD`;
@@ -362,10 +362,15 @@ export function untrustedReason(root) {
   if (!shared) return null;
   // 知らせには、そのコミットを実際に含む取り込み元を挙げる。
   const containing = new Set((git(root, ['for-each-ref', '--contains', shared, '--format=%(refname)']) ?? '').split('\n').filter(Boolean));
-  const found = outside.filter((ref) =>
-    ref.startsWith('refs/') ? containing.has(ref) : git(root, ['merge-base', '--is-ancestor', shared, ref]) !== null,
-  );
-  const sources = found.length > 0 ? found : outside;
+  // 4 つ見つかれば「…」を付けるかが決まるので、そこで止める（FETCH_HEAD はブランチの数だけ行がある）。
+  const candidates = [...new Set(outside)];
+  const found = [];
+  for (const ref of candidates) {
+    if (found.length > 3) break;
+    const holds = ref.startsWith('refs/') ? containing.has(ref) : git(root, ['merge-base', '--is-ancestor', shared, ref]) !== null;
+    if (holds) found.push(ref);
+  }
+  const sources = found.length > 0 ? found : candidates;
   const named = sources.slice(0, 3).map((ref) => (ref.startsWith('refs/') ? say`${ref}` : say`${ref.slice(0, 12)} (FETCH_HEAD)`));
   const more = sources.length > 3 ? say`, …` : say``;
   return say`HEAD has commits that are not on origin's branches and were fetched from elsewhere (one of ${list(named)}${more})`;

@@ -337,6 +337,23 @@ describe('untrustedReason', () => {
     gitIn(repo, 'merge', '--abort');
     assert.equal(str(untrustedReason(repo)), null);
   });
+  test('途中の cherry-pick が取り込むフォークのコミットも見る', () => {
+    const { repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    const branch = gitIn(repo, 'symbolic-ref', '--short', 'HEAD');
+    gitIn(repo, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(repo, 'from-fork.txt'), 'x');
+    gitIn(repo, 'add', 'from-fork.txt');
+    const forked = commit(repo, 'from a fork');
+    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', forked);
+    gitIn(repo, 'checkout', '-q', branch);
+    gitIn(repo, 'branch', '-q', '-D', 'side');
+    writeFileSync(join(repo, '.git', 'CHERRY_PICK_HEAD'), `${forked}\n`);
+    assert.match(str(untrustedReason(repo)), /refs\/remotes\/fork\/feature/);
+    rmSync(join(repo, '.git', 'CHERRY_PICK_HEAD'));
+    assert.equal(str(untrustedReason(repo)), null);
+  });
   test('知らせには HEAD のコミットを実際に含む取り込み元を挙げる', () => {
     const { repo } = workspace();
     const base = commit(repo, 'base');
@@ -352,6 +369,13 @@ describe('untrustedReason', () => {
     const reason = str(untrustedReason(repo));
     assert.match(reason, /refs\/remotes\/fork\/z/);
     assert.doesNotMatch(reason, /fork\/a/);
+    // FETCH_HEAD の行も、含むものだけを 1 回ずつ挙げる
+    for (const name of ['a', 'b', 'c', 'd', 'z']) gitIn(repo, 'update-ref', '-d', `refs/remotes/fork/${name}`);
+    const lines = [unrelated, forked, forked].map((sha) => `${sha}\t\t'refs/heads/x' of https://github.com/someone-else/sample`);
+    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${lines.join('\n')}\n`);
+    const fetched = str(untrustedReason(repo));
+    assert.equal(fetched.split(forked.slice(0, 12)).length - 1, 1);
+    assert.doesNotMatch(fetched, new RegExp(unrelated.slice(0, 12)));
   });
   test('origin と同じリポジトリを指す別名のリモートと、FETCH_HEAD の origin のブランチは信用する', () => {
     const { repo } = workspace();
