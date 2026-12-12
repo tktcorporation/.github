@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   collectClaudeSessions,
   isClaudeArgv,
+  isClaudeScriptCommand,
   isClaudeProcess,
   isClaudeSessionActive,
   isProcessAlive,
@@ -105,6 +106,20 @@ describe('isClaudeArgv', () => {
     expect(isClaudeArgv(['node', 'server.js', 'claude'])).toBe(false);
     expect(isClaudeArgv(['/usr/lib/versions/2.1.0'])).toBe(false);
     expect(isClaudeArgv([])).toBe(false);
+  });
+});
+
+describe('isClaudeScriptCommand', () => {
+  test('runtime 経由の Claude CLI を ps の 1 行から見分ける', () => {
+    expect(isClaudeScriptCommand('node /usr/local/bin/claude --resume x')).toBe(true);
+    expect(isClaudeScriptCommand('node /Users/a/Application Support/bin/claude -p')).toBe(true);
+    expect(isClaudeScriptCommand('node /opt/homebrew/bin/claude')).toBe(true);
+  });
+
+  test('引数に claude があるだけなら扱わない', () => {
+    expect(isClaudeScriptCommand('node server.js claude')).toBe(false);
+    expect(isClaudeScriptCommand('node')).toBe(false);
+    expect(isClaudeScriptCommand('node /opt/Claude')).toBe(false);
   });
 });
 

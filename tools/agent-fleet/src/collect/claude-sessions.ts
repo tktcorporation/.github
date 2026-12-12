@@ -78,22 +78,39 @@ export function isClaudeArgv(argv: readonly string[]): boolean {
   return SCRIPT_RUNNERS.has(baseName(program)) && script !== undefined && isClaudeExecutable(script);
 }
 
+/**
+ * macOS で runtime（node など）経由の起動を見分ける。`ps -o command=` の先頭の語（runtime の argv[0]）を除き、
+ * 残りの先頭が Claude の実行ファイルのパスかを、空白を含むパスも考えて空白の位置ごとに確かめる。
+ */
+export function isClaudeScriptCommand(command: string): boolean {
+  const rest = command.trim().replace(/^\S+\s+/u, '');
+  if (rest === command.trim()) return false;
+  for (let end = rest.indexOf(' '); ; end = rest.indexOf(' ', end + 1)) {
+    if (isClaudeExecutable(end === -1 ? rest : rest.slice(0, end))) return true;
+    if (end === -1) return false;
+  }
+}
+
+function psField(pid: number, field: string): string | null {
+  try {
+    const value = execFileSync('ps', ['-p', String(pid), '-o', `${field}=`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).replace(/\n$/u, '');
+    return value === '' ? null : value;
+  } catch {
+    return null;
+  }
+}
+
 function processArgv(pid: number): string[] | null {
   try {
     // Linux: NUL 区切りの argv をそのまま読む（空白を含むパスも崩れない）
     const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
     return cmdline.split('\0').filter((part, index, parts) => index < parts.length - 1 || part !== '');
   } catch {
-    // /proc が無い（macOS）: 実行ファイルのパスだけを単独の列で取る。node 経由の起動はここでは判定できず、安全側に倒れる
-    try {
-      const comm = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).replace(/\n$/u, '');
-      return comm === '' ? null : [comm];
-    } catch {
-      return null;
-    }
+    // /proc が無い（macOS）: 実行ファイルのパスは単独の列で取る（空白を含んでも崩れない）
+    return null;
   }
 }
 
@@ -103,7 +120,13 @@ function processArgv(pid: number): string[] | null {
 export function isClaudeProcess(pid: number): boolean {
   if (!isProcessAlive(pid)) return false;
   const argv = processArgv(pid);
-  return argv !== null && isClaudeArgv(argv);
+  if (argv !== null) return isClaudeArgv(argv);
+  const comm = psField(pid, 'comm');
+  if (comm === null) return false;
+  if (isClaudeArgv([comm])) return true;
+  if (!SCRIPT_RUNNERS.has(baseName(comm))) return false;
+  const command = psField(pid, 'command');
+  return command !== null && isClaudeScriptCommand(command);
 }
 
 // Claude が Linux で保存する procStart は /proc/<pid>/stat の starttime（field 22）。
