@@ -102,5 +102,11 @@ describe('message.mjs', () => {
     assert.equal(cdCommand('/w/a\u202eb'), null);
     assert.equal(String(say`${'a\u200fb\u061cc\u200ed'}`), '"a\\u200fb\\u061cc\\u200ed"');
     assert.equal(cdCommand('/w/a\u200fb'), null);
+    // 見えない書式文字・DEL・私用領域・BMP の外のタグ文字も逃がし、cd の例にしない
+    assert.equal(String(say`${'a\u200bb\u007fc\ue000d'}`), '"a\\u200bb\\u007fc\\ue000d"');
+    assert.equal(String(say`${'a\u{e0041}b'}`), '"a\\udb40\\udc41b"');
+    for (const char of ['\u200b', '\u007f', '\ue000', '\u{e0041}']) assert.equal(cdCommand(`/w/a${char}b`), null, char);
+    // 表示される文字はそのまま
+    assert.equal(String(say`${'日本語 é 😀'}`), '"日本語 é 😀"');
   });
 });

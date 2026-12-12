@@ -4,8 +4,16 @@
 // テストの静的検査（message-boundary.test.mjs）が落とす。保証の本体は、書き出しの関数が Message しか受け付けないこと。
 
 const MAX_VALUE_LENGTH = 120;
-/** JSON.stringify が逃がさないが、文の見え方や区切りを崩す文字。 */
-const UNSAFE = /[`\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+/**
+ * 文の見え方や区切りを崩す文字。制御文字（Cc）、見えない書式文字（Cf: 双方向の制御・ゼロ幅・タグ文字など）、
+ * 私用領域（Co）、行と段落の区切り（Zl・Zp）、対にならないサロゲート（Cs）、コードの区切りになるバッククォート。
+ * 引用（quote）と cd の例（cdCommand）が同じ集合を使う。
+ */
+const UNSAFE = /[`\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/gu;
+
+/** 1 文字を \uXXXX で書く。BMP の外の文字はサロゲートの対で書く。 */
+const escapeChar = (char) =>
+  [...Array(char.length).keys()].map((index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, '0')}`).join('');
 
 /** このファイルの関数で作った文。差し込んでも引用し直さない。 */
 class Message {
@@ -25,14 +33,13 @@ export const isMessage = (value) => value instanceof Message;
 
 /**
  * 差し込む値を文の一部にする。Message と数はそのまま、それ以外は長さを絞って JSON の文字列にする。
- * JSON は改行・制御文字・引用符を逃がす。JSON が残す文字のうち、行の区切りになりうる U+2028・U+2029、表示の順を入れ替える
- * 双方向の制御文字、C1 制御文字、コードの区切りになるバッククォートも逃がす。
+ * JSON は改行・制御文字・引用符を逃がす。JSON が残す文字のうち UNSAFE に当たるものも逃がす。
  */
 function quote(value) {
   if (value instanceof Message || typeof value === 'number') return String(value);
   const text = String(value);
   const short = text.length > MAX_VALUE_LENGTH ? `${text.slice(0, MAX_VALUE_LENGTH)}…` : text;
-  return JSON.stringify(short).replace(UNSAFE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return JSON.stringify(short).replace(UNSAFE, escapeChar);
 }
 
 /** 文を作るタグ。say`the branch ${branch} tracks ${merge}` */
@@ -56,7 +63,7 @@ export function list(values, separator = ', ') {
  * 引用しても行やコードの区切りを崩す文字を含むパスは例にしない（null）。
  */
 export function cdCommand(dir) {
-  if (/[\u0000-\u001f\u007f-\u009f`\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(dir)) return null;
+  if (dir.search(UNSAFE) !== -1) return null;
   return new Message(`\`cd '${dir.replaceAll("'", "'\\''")}'\``);
 }
 

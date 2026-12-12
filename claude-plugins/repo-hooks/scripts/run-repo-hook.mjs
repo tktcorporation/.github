@@ -20,7 +20,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, truncate
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { declaresHandler, firstTimeInSession, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, untrustedReason } from './lib.mjs';
+import { candidateRepoRoots, declaresHandler, firstTimeInSession, isInside, nativeHooksActive, ownersFrom, resolveRepoRoots, untrustedReason } from './lib.mjs';
 import { handleCrashes, list, say, writeError, writeHookOutput } from './message.mjs';
 
 /**
@@ -31,15 +31,20 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   const event = input?.hook_event_name;
   const errors = [];
   // Claude Code 自身が動かしているリポジトリは、設定を読めなくても触らない。
-  const live = resolveRepoRoots(input, ownersFrom(env)).filter((root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env));
+  const owners = ownersFrom(env);
+  const notNative = (root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env);
   const block = onFailure === 'block';
-  // 信頼しないコミットの設定は、止める hook を消したり条件を変えたりできる。止める hook は、設定を読む前に確かめる。
+  // 信頼しないコミットの設定は、止める hook を消したり条件を変えたり、設定ごと消して対象から外れたりできる。
+  // 止める hook は、設定の有無と中身を読む前に、対象になりうるリポジトリを確かめる。
+  const checked = new Set();
   if (block) {
-    for (const root of live) {
+    for (const root of [...new Set([...candidateRepoRoots(input, owners), ...resolveRepoRoots(input, owners)])].filter(notNative)) {
       const reason = untrustedReason(root);
       if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
+      checked.add(root);
     }
   }
+  const live = resolveRepoRoots(input, owners).filter(notNative);
   const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
   if (errors.length > 0) return { skip: list(errors, '; '), block };
@@ -50,7 +55,7 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   }
   const [root] = roots;
   // 止める hook は設定を読む前に確かめ済み。
-  const reason = block ? null : untrustedReason(root);
+  const reason = checked.has(root) ? null : untrustedReason(root);
   if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
   const cwd = typeof input?.cwd === 'string' && isInside(input.cwd, root) ? input.cwd : root;
   return { run: { root, cwd } };

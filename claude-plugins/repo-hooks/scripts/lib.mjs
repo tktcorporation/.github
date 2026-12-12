@@ -21,6 +21,15 @@ function git(dir, args) {
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
+/** 信頼の確かめで使う git。失敗を空の結果と取り違えないよう、失敗は投げる（無いことを終了コード 1 で返す問い合わせだけ空にする）。 */
+class GitFailed extends Error {}
+function gitStrict(dir, args, { missingOk = false } = {}) {
+  const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (result.status === 0) return result.stdout.trim();
+  if (missingOk && result.status === 1) return '';
+  throw new GitFailed();
+}
+
 function existingDirectory(path) {
   let current = path;
   while (!existsSync(current)) {
@@ -45,10 +54,10 @@ function toplevelOf(path) {
  * 設定を持ち、許可した owner のリポジトリまで、サブモジュールから親へたどる。たどり着かなければ null。
  * 設定を持つサードパーティのサブモジュールは飛ばし、その親の hooks を使う。
  */
-function settingsRootFrom(toplevel, owners) {
+function settingsRootFrom(toplevel, owners, requireSettings = true) {
   let current = toplevel;
   for (let depth = 0; current && depth < 10; depth += 1) {
-    if (hasRepoSettings(current) && isAllowedRepo(current, owners)) return current;
+    if ((!requireSettings || hasRepoSettings(current)) && isAllowedRepo(current, owners)) return current;
     current = git(current, ['rev-parse', '--show-superproject-working-tree']);
   }
   return null;
@@ -59,9 +68,9 @@ function hasRepoSettings(root) {
 }
 
 /** パスを含むリポジトリのうち、設定を持ち許可した owner のもの（サブモジュールなら親をたどる）。 */
-function settingsRootOf(path, owners) {
+function settingsRootOf(path, owners, requireSettings = true) {
   const root = toplevelOf(path);
-  return root ? settingsRootFrom(root, owners) : null;
+  return root ? settingsRootFrom(root, owners, requireSettings) : null;
 }
 
 /**
@@ -70,12 +79,20 @@ function settingsRootOf(path, owners) {
  * cwd がリポジトリの外なら、ファイルのツールが触るパスのリポジトリを返す。コマンドの文字列やツールの入力の
  * リポジトリ名からは推し量らない。推し量ると、書き方の数だけ取り違える経路ができるため。
  */
-export function resolveRepoRoots(input, owners = DEFAULT_OWNERS) {
-  const fromCwd = settingsRootOf(input?.cwd, owners);
+export function resolveRepoRoots(input, owners = DEFAULT_OWNERS, { requireSettings = true } = {}) {
+  const fromCwd = settingsRootOf(input?.cwd, owners, requireSettings);
   if (fromCwd) return [fromCwd];
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
   const paths = [toolInput.file_path, toolInput.notebook_path, toolInput.path];
-  return [...new Set(paths.map((path) => settingsRootOf(path, owners)).filter(Boolean))];
+  return [...new Set(paths.map((path) => settingsRootOf(path, owners, requireSettings)).filter(Boolean))];
+}
+
+/**
+ * 設定の有無を見ずに、resolveRepoRoots と同じ決め方で選んだ許可した owner のリポジトリ。止める hook は、
+ * 設定を消したコミットでも黙って通らないよう、設定を読む前にこれらの信頼を確かめる。
+ */
+export function candidateRepoRoots(input, owners = DEFAULT_OWNERS) {
+  return resolveRepoRoots(input, owners, { requireSettings: false });
 }
 
 /**
@@ -254,8 +271,7 @@ function refPattern(text) {
 
 /** 本体とすべての worktree の FETCH_HEAD のパス。 */
 function fetchHeads(root) {
-  const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (!common) return [];
+  const common = gitStrict(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const files = [join(common, 'FETCH_HEAD')];
   try {
     for (const entry of readdirSync(join(common, 'worktrees'), { withFileTypes: true })) {
@@ -272,8 +288,8 @@ function fetchHeads(root) {
  */
 function pendingHeads(root) {
   return ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'].flatMap((name) => {
-    const file = git(root, ['rev-parse', '--path-format=absolute', '--git-path', name]);
-    if (!file || !existsSync(file)) return [];
+    const file = gitStrict(root, ['rev-parse', '--path-format=absolute', '--git-path', name]);
+    if (!existsSync(file)) return [];
     return readFileSync(file, 'utf8').split('\n').map((line) => line.trim()).filter((line) => /^[0-9a-f]{40,64}$/.test(line));
   });
 }
@@ -283,11 +299,16 @@ function pendingHeads(root) {
  * 同じリポジトリなら同じものとして扱う。
  */
 function originRemotes(root) {
-  const originRepo = repoOfRemote(originUrl(root, 'origin'));
-  const names = (git(root, ['remote']) ?? '').split('\n').filter(Boolean);
+  const urlOf = (name) => {
+    const urls = gitStrict(root, ['config', '--get-all', `remote.${name}.url`], { missingOk: true }).split('\n').filter(Boolean);
+    return urls.length === 1 ? urls[0] : null;
+  };
+  const originRepo = repoOfRemote(urlOf('origin'));
+  const all = gitStrict(root, ['remote']).split('\n').filter(Boolean);
   return {
     originRepo,
-    names: names.filter((name) => name === 'origin' || (originRepo && repoOfRemote(originUrl(root, name)) === originRepo)),
+    all,
+    names: all.filter((name) => name === 'origin' || (originRepo && repoOfRemote(urlOf(name)) === originRepo)),
   };
 }
 
@@ -300,22 +321,31 @@ function originRemotes(root) {
  * フォークのコミットを含むので信頼しない。セッションの中で作って未 push のコミットはどこからも取り込んでいないので、動かす。
  */
 export function untrustedReason(root) {
-  const head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']);
+  try {
+    return untrustedReasonOrThrow(root);
+  } catch (error) {
+    // 確かめられないときは動かさない。
+    if (error instanceof GitFailed) return say`git could not read the refs and settings needed to check this checkout`;
+    throw error;
+  }
+}
+
+function untrustedReasonOrThrow(root) {
+  const head = gitStrict(root, ['rev-parse', '--verify', '-q', 'HEAD'], { missingOk: true });
   if (!head) return null;
-  const { originRepo, names } = originRemotes(root);
-  const branch = git(root, ['symbolic-ref', '-q', '--short', 'HEAD']);
+  const { originRepo, names, all: remotes } = originRemotes(root);
+  const branch = gitStrict(root, ['symbolic-ref', '-q', '--short', 'HEAD'], { missingOk: true });
   if (branch) {
-    const merge = git(root, ['config', '--get', `branch.${branch}.merge`]);
+    const merge = gitStrict(root, ['config', '--get', `branch.${branch}.merge`], { missingOk: true });
     if (merge?.startsWith('refs/pull/')) return say`the branch ${branch} tracks ${merge}`;
-    const remote = git(root, ['config', '--get', `branch.${branch}.remote`]);
+    const remote = gitStrict(root, ['config', '--get', `branch.${branch}.remote`], { missingOk: true });
     // 追う先は、リモートの名前か URL（gh が対応するリモートを見つけられないと URL を書く）。
     const sameRepo = remote === '.' || names.includes(remote) || (originRepo && repoOfRemote(remote) === originRepo);
     if (remote && !sameRepo) return say`the branch ${branch} tracks ${remote}, which is not origin`;
   }
   // 各リモートの fetch の refspec を、写す先の ref の型と、信頼できる写し方か（origin のリポジトリの refs/heads/ から）に分ける。
-  const remotes = (git(root, ['remote']) ?? '').split('\n').filter(Boolean);
   const mappings = remotes.flatMap((name) =>
-    (git(root, ['config', '--get-all', `remote.${name}.fetch`]) ?? '')
+    gitStrict(root, ['config', '--get-all', `remote.${name}.fetch`], { missingOk: true })
       .split('\n')
       .map((spec) => /^\+?([^:]*):(refs\/[^:]+)$/.exec(spec.trim()))
       .filter(Boolean)
@@ -323,7 +353,7 @@ export function untrustedReason(root) {
   );
   // refs/remotes と refs/pull に加えて、信頼できない写し方が写す先の ref は名前空間によらず見る（+refs/heads/*:refs/fork/* など）。
   const untrustedMappings = mappings.filter((mapping) => !mapping.trusted);
-  const refs = (git(root, ['for-each-ref', '--format=%(refname)']) ?? '')
+  const refs = gitStrict(root, ['for-each-ref', '--format=%(refname)'])
     .split('\n')
     .filter((ref) => ref.startsWith('refs/remotes/') || ref.startsWith('refs/pull/') || untrustedMappings.some((mapping) => mapping.pattern.test(ref)));
   // origin と同じリポジトリのリモートの名前の下の ref は、信頼できない写し方（refs/pull/*/head を

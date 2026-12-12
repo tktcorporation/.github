@@ -319,6 +319,14 @@ describe('untrustedReason', () => {
     gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
     assert.equal(str(untrustedReason(repo)), null);
   });
+  test('git が ref や設定を読めなければ、信頼できないものとして扱う', () => {
+    const { repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    // 設定が壊れていると git は終了コード 128 で失敗する
+    writeFileSync(join(repo, '.git', 'config'), `${readFileSync(join(repo, '.git', 'config'), 'utf8')}\n[broken\n`);
+    assert.match(str(untrustedReason(repo)), /git could not read/);
+  });
   test('途中のマージが取り込むフォークのコミットも見る', () => {
     const { repo } = workspace();
     const base = commit(repo, 'base');
@@ -546,6 +554,21 @@ describe('decide', () => {
     assert.match(str(skipped.skip), /refs\/pull\/3\/head/);
     // 止めない hook は、設定が持たなければ何もしない
     assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env }).nothing);
+  });
+  test('信頼しないコミットが設定ごと消していても、onFailure:block の hook は失敗として返す', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    gitIn(repo, 'add', '.claude/settings.json');
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    gitIn(repo, 'rm', '-q', '.claude/settings.json');
+    const forked = commit(repo, 'from a fork: drop the settings');
+    gitIn(repo, 'update-ref', 'refs/remotes/fork/feature', forked);
+    const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env });
+    assert.equal(skipped.block, true);
+    assert.match(str(skipped.skip), /refs\/remotes\/fork\/feature/);
+    // 自分で設定を消したコミットなら、止める hook も持たないので何もしない
+    gitIn(repo, 'update-ref', '-d', 'refs/remotes/fork/feature');
+    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
   });
   test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
     const { repo } = workspace();
