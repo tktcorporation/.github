@@ -59,18 +59,24 @@ export function locate(path) {
   const dir = existingDirectory(resolve(path));
   if (!dir) return { outside: true };
   // 「リポジトリの外」は、git が親をたどって見つけられなかったときの決まった文で見分ける（LC_ALL=C で英語に固定する）。
-  // 「not a git repository: <gitdir>」（.git が指す先が消えた worktree・サブモジュール）を含め、それ以外の失敗は読めなかったものとする。
+  // 「not a git repository: <gitdir>」（.git が指す先が消えた worktree・サブモジュール）を含め、それ以外の失敗は、対象になりうるときだけ
+  // 読めなかったものとする。
   const inside = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', env: gitEnv({ LC_ALL: 'C' }) });
-  if (inside.error) return unreadableIfCandidate(dir, 'git is not available');
-  if (inside.status !== 0) return OUTSIDE_REPOSITORY.test(inside.stderr ?? '') ? { outside: true } : unreadableIfCandidate(dir, 'git could not read the repository');
+  if (inside.error) return unreadableIfCandidate(dir, say`git is not available`);
+  if (inside.status !== 0) return OUTSIDE_REPOSITORY.test(inside.stderr ?? '') ? { outside: true } : unreadableIfCandidate(dir, say`git could not read the repository`);
   if (inside.stdout.trim() !== 'true') return { outside: true };
   const root = git(dir, ['rev-parse', '--show-toplevel']);
-  return root ? { root } : unreadableIfCandidate(dir, 'git could not read the repository');
+  return root ? { root } : unreadableIfCandidate(dir, say`git could not read the repository`);
 }
 
-/** git が答えられないとき、.git を持つ最も近い祖先が設定を持つ（対象になりうる）ならだけ読めなかったものとする。 */
+/**
+ * git が答えられないとき、.git を持つ最も近い祖先が設定を持つ（対象になりうる）ならだけ読めなかったものとする。
+ * git と同じく GIT_CEILING_DIRECTORIES の上へはたどらない。
+ */
 function unreadableIfCandidate(dir, cause) {
+  const ceilings = new Set((process.env.GIT_CEILING_DIRECTORIES ?? '').split(':').filter(Boolean).map((path) => resolve(path)));
   for (let current = dir; ; current = dirname(current)) {
+    if (current !== dir && ceilings.has(current)) return { outside: true };
     if (existsSync(join(current, '.git'))) return hasRepoSettings(current) ? { unreadable: dir, cause } : { outside: true };
     if (dirname(current) === current) return { outside: true };
   }

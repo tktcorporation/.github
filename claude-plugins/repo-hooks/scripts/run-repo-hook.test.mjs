@@ -456,9 +456,27 @@ describe('decide', () => {
       assert.ok(decide({ input: stopInput(outside), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
       const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env });
       assert.equal(skipped.block, false);
-      assert.match(str(skipped.skip), /git is not available/);
+      assert.equal(str(skipped.skip), `git is not available at "${repo}"`);
+      assert.equal(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env }).block, true);
+      // cwd が外でも、ファイルのパスが対象になりうるリポジトリの中なら止める hook は失敗として返す
+      const write = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: outside, tool_input: { file_path: join(repo, 'a.txt') } };
+      assert.equal(decide({ input: write, matcher: 'Write', onFailure: 'block', command: 'gate', env }).block, true);
     } finally {
       process.env.PATH = path;
+    }
+  });
+  test('git が無いとき、GIT_CEILING_DIRECTORIES より上のリポジトリは見ない', () => {
+    const { repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });
+    const inner = join(repo, 'ceiling', 'inner');
+    mkdirSync(inner, { recursive: true });
+    const saved = { PATH: process.env.PATH, GIT_CEILING_DIRECTORIES: process.env.GIT_CEILING_DIRECTORIES };
+    process.env.PATH = '/nonexistent';
+    process.env.GIT_CEILING_DIRECTORIES = join(repo, 'ceiling');
+    try {
+      assert.ok(decide({ input: stopInput(inner), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
+      assert.equal(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'gate', env }).block, true);
+    } finally {
+      Object.assign(process.env, saved);
     }
   });
   test('.git が指す先の消えた worktree は外ではなく読めないものとして扱い、止める hook は通さない', () => {
