@@ -27,6 +27,9 @@ jobs:
       - name: Validate ziku.jsonc
         run: node scripts/validate-jsonc.mjs
 
+      - name: Test Claude Code plugins
+        run: node --test 'claude-plugins/**/*.test.mjs'
+
       - uses: oven-sh/setup-bun@v2
 
       - name: Install hook dependencies

@@ -1,0 +1,14 @@
+{
+  "name": "tktcorporation",
+  "description": "Claude Code plugins shared across tktcorporation repositories.",
+  "owner": {
+    "name": "tktcorporation"
+  },
+  "plugins": [
+    {
+      "name": "repo-hooks",
+      "source": "./claude-plugins/repo-hooks",
+      "description": "Runs a repository's own .claude/settings.json hooks in sessions that do not load them, such as project cloud threads."
+    }
+  ]
+}

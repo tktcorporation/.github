@@ -1,0 +1,6 @@
+{
+  "name": "repo-hooks",
+  "version": "0.1.0",
+  "description": "Runs the hooks in a repository's .claude/settings.json from sessions that do not load them, such as project cloud threads.",
+  "author": { "name": "tktcorporation" }
+}
