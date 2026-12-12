@@ -469,7 +469,8 @@ for (const entry of commands) {
       'NOTICE: git push の作業ツリーを特定できません。LLM が送信先 PR のレビュー指摘を確認してください。',
     );
 }
-for await (const path of new Glob('.claude/hooks/project/*.{ts,sh}').scan({ cwd: root })) {
+// `.claude/` 配下を辿るため dot: true が必要（Bun 1.2 系の Glob は既定で dotdir をスキップする）
+for await (const path of new Glob('.claude/hooks/project/*.{ts,sh}').scan({ cwd: root, dot: true })) {
   // フックのそばに置くテストは実行しない（bun で直接走らせると失敗し、ここで止めてしまう）
   if (/\.test\.ts$/u.test(path)) continue;
   await run(path);
