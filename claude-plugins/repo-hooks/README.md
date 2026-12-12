@@ -74,7 +74,7 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
     場所を基準に当たり（hooks の文書）、クラウドのスレッドではリポジトリが作業ディレクトリの下にあるとは限らず、生成した hook は
     プラグインの中にあるため、どの書き方でもリポジトリのファイルに当たる保証が無い。パスの判定は command の中で行う。
 - 取り込んだコミットの見分けは手元の git の記録による。取り込んだ後に `FETCH_HEAD` が上書きされた、パッチを当てた、作業ツリーに
-  直接書いた、`git cherry-pick -n`・`git merge --squash` で HEAD を変えずに取り込んだ、`git checkout --orphan` で
+  直接書いた、`git checkout <ref> -- <パス>`・`git restore --source` でファイルだけを持ち込んだ、`git cherry-pick -n`・`git merge --squash` で HEAD を変えずに取り込んだ、`git checkout --orphan` で
   コミットの無いブランチへ移った、cherry-pick・rebase・`git am` を終えてコミットを作り直した（見分けるのは途中の状態だけ）、
   追跡の設定の無いブランチやタグへ取り込んだ（`git fetch <URL> pr:pr`、`gh pr checkout` が作るブランチを元にしたブランチなど）、
   手で `git fetch origin pull/<n>/head:refs/remotes/origin/<名前>` のように origin の名前の下へ取り込んだ、

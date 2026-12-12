@@ -314,6 +314,11 @@ describe('untrustedReason', () => {
     gitIn(repo, 'update-ref', 'refs/fork/feature', forked);
     assert.match(str(untrustedReason(repo)), /refs\/fork\/feature/);
     gitIn(repo, 'update-ref', '-d', 'refs/fork/feature');
+    // 写す先を短く書いた refspec（git が refs/heads/ を補う）の先も見る
+    gitIn(repo, 'config', 'remote.fork.fetch', '+refs/heads/feat:feat2');
+    gitIn(repo, 'update-ref', 'refs/heads/feat2', forked);
+    assert.match(str(untrustedReason(repo)), /refs\/heads\/feat2/);
+    gitIn(repo, 'update-ref', '-d', 'refs/heads/feat2');
     gitIn(repo, 'remote', 'remove', 'fork');
     // origin に取り込まれた後は信用する
     gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
@@ -631,6 +636,11 @@ describe('decide', () => {
     // .git の中のパスは、git が読めるので読めないものとして扱わない
     const inside = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(other, '.git', 'config') } };
     assert.ok(decide({ input: inside, matcher: 'Write', onFailure: 'block', command: 'gate', env }).nothing);
+    writeFileSync(join(other, '.git', 'config'), '[broken\n');
+    // cwd がリポジトリの外でも、ファイルのパスのリポジトリを git が読めなければ止める
+    const viaPath = decide({ input: { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(other, 'a.txt') } }, matcher: 'Write', onFailure: 'block', command: 'gate', env });
+    assert.equal(viaPath.block, true);
+    assert.match(str(viaPath.skip), /git could not read the repository/);
   });
   test('設定の無いサブモジュールの中では、止める hook はサブモジュールと設定を持つ親の両方の信頼を確かめる', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });

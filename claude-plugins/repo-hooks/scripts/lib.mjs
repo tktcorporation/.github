@@ -380,14 +380,16 @@ function untrustedReasonOrThrow(root) {
   const mappings = remotes.flatMap((name) =>
     gitStrict(root, ['config', '--get-all', `remote.${name}.fetch`], { missingOk: true })
       .split('\n')
-      .map((spec) => /^\+?([^:]*):(refs\/[^:]+)$/.exec(spec.trim()))
+      .map((spec) => /^\+?([^:]*):([^:]+)$/.exec(spec.trim()))
       .filter(Boolean)
-      .map(([, source, destination]) => ({
-        pattern: refPattern(destination),
-        // origin のブランチだけ。タグは手元でも同じ名前空間に作れるので、写す refspec があっても信頼の材料にしない。
-        trusted: names.includes(name) && source.startsWith('refs/heads/'),
-      })),
+      .flatMap(([, source, destination]) =>
+        destination.startsWith('refs/')
+          ? [{ pattern: refPattern(destination), trusted: names.includes(name) && source.startsWith('refs/heads/') }]
+          : // 写す先を短く書くと git が補う（+refs/heads/x:y は refs/heads/y へ）。補い方に頼らず、写しうる先をすべて信頼しない。
+            ['refs/heads/', 'refs/tags/', 'refs/remotes/'].map((prefix) => ({ pattern: refPattern(`${prefix}${destination}`), trusted: false })),
+      ),
   );
+  // origin のブランチだけを信頼する。タグは手元でも同じ名前空間に作れるので、写す refspec があっても信頼の材料にしない。
   // refs/remotes と refs/pull に加えて、信頼できない写し方が写す先の ref は名前空間によらず見る（+refs/heads/*:refs/fork/* など）。
   const untrustedMappings = mappings.filter((mapping) => !mapping.trusted);
   const refs = gitStrict(root, ['for-each-ref', '--format=%(refname)'])
