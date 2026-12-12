@@ -6,7 +6,7 @@
  * `cd`, control flow, and subshell cwd are modeled. Aliases, dynamic executable names, function
  * bodies, external scripts, and code produced by pipelines remain opaque deliberate bypasses.
  */
-import { basename, posix, resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { ensureBashParserDeps } from './ensure-bash-parser-deps.ts';
 import type { SgNode } from '@ast-grep/napi';
 
@@ -615,39 +615,47 @@ const WORKTREE_ADD_FLAGS = new Set([
   '--relative-paths',
   '--no-relative-paths',
 ]);
-const WORKTREE_ADD_VALUE_OPTIONS = new Set(['-b', '-B', '--reason']);
+
+/** シェルの展開（glob・brace・tilde・変数・引用・エスケープ）がどれも起きない綴り。書かれた文字列がそのまま git に渡る。 */
+const PLAIN_WORD = /^[A-Za-z0-9._/@+=:-]+$/u;
+/** 中で展開が起きないシングルクォート文字列（`--reason` の値だけに許す）。 */
+const SINGLE_QUOTED = /^'[^'\n]*'$/u;
+/** 作成先の正規形。`..`・`//`・末尾の `/`・入れ子を含まない。 */
+const WORKTREE_DESTINATION = /^\.claude\/worktrees\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/u;
 
 /**
- * `git worktree add` の引数（`add` より後ろ）から作成先パスを取り出し、`./` や `..` を正規化して返す。
+ * `git worktree add` の引数（`add` より後ろ）が、作成先を `.claude/worktrees/<name>` にする平易な形かを判定する。
  *
- * git の引数解析（長いオプションの前置き、短いオプションの束、`--end-of-options` など）は真似しない。
- * 正式な綴りのオプションだけを許し、それ以外の書き方・動的な語・位置引数の数が合わないときは
- * undefined を返して呼び出し側で止める（読み違えて通すより、平易な書き方に直させる）。
- * 許す形: `[正式なフラグ | -b/-B/--reason <値> | --reason=<値>]... <path> [<commit-ish>]`
+ * git の引数解析も bash の展開も真似しない。書かれた綴りがそのまま git に渡ると言える形だけを許し、
+ * それ以外（オプションの前置き・束・詰め書き、`--`、glob・brace・引用・エスケープ・行継続、動的な語、
+ * 作成先の `..`・末尾の `/`）はすべて false にして、呼び出し側で止める。誤って止めた書き方は平易な形に直せば通る。
+ * 許す形: `[正式なフラグ | -b/-B <値> | --reason <値> | --reason=<値>]... .claude/worktrees/<name> [<commit-ish>]`
  */
-export function worktreeAddPath(args: readonly (string | undefined)[]): string | undefined {
-  const positionals: string[] = [];
+export function isPlainWorktreeAdd(args: readonly ShellWord[], commandSource: string): boolean {
+  if (commandSource.includes('\\') || commandSource.includes('\n')) return false;
+  const plain = (word: ShellWord | undefined) =>
+    word !== undefined && word.kind === 'literal' && PLAIN_WORD.test(word.source);
+  const positionals: ShellWord[] = [];
   for (let index = 0; index < args.length; index++) {
-    const value = args[index];
-    // 動的な語と glob を含む語は、シェルが展開して語の数や中身が変わる（`.[.]` が `..` に、
-    // 値の glob が別の `--reason` になって作成先を飲み込む）ので、字面で判定しない
-    if (value === undefined || /[*?[]/u.test(value)) return undefined;
+    const word = args[index];
+    if (word === undefined) return false;
+    if (!plain(word)) return false;
+    const value = (word as { value: string }).value;
     if (WORKTREE_ADD_FLAGS.has(value) || value.startsWith('--reason=')) continue;
-    if (WORKTREE_ADD_VALUE_OPTIONS.has(value)) {
-      const optionValue = args[++index];
-      if (optionValue === undefined || /[*?[]/u.test(optionValue)) return undefined;
+    if (value === '-b' || value === '-B') {
+      if (!plain(args[++index])) return false;
       continue;
     }
-    if (value.startsWith('-')) return undefined;
-    positionals.push(value);
+    if (value === '--reason') {
+      const reason = args[++index];
+      if (!plain(reason) && !(reason?.kind === 'literal' && SINGLE_QUOTED.test(reason.source))) return false;
+      continue;
+    }
+    if (value.startsWith('-')) return false;
+    positionals.push(word);
   }
-  if (positionals.length < 1 || positionals.length > 2) return undefined;
-  return normalizeRelative(positionals[0]);
-}
-
-function normalizeRelative(path: string | undefined): string | undefined {
-  if (path === undefined) return undefined;
-  return posix.normalize(path).replace(/^(\.\/)+/u, '');
+  if (positionals.length < 1 || positionals.length > 2) return false;
+  return WORKTREE_DESTINATION.test(positionals[0]?.source ?? '');
 }
 
 function dynamicWord(reason: string): ShellWord {

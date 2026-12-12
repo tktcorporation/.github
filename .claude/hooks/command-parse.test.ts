@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { parseCommands, worktreeAddPath } from './command-parse.ts';
+import { gitTarget, isPlainWorktreeAdd, parseCommands } from './command-parse.ts';
 
 /** 1 コマンドだけの source を解析し、そのコマンドが受け取る環境変数の名前を返す。 */
 function envNames(source: string): string[] {
@@ -21,40 +21,56 @@ describe('env の環境変数の扱い', () => {
   });
 });
 
-describe('worktreeAddPath', () => {
-  test('正式な綴りのオプションを読み飛ばして作成先を返す', () => {
-    expect(worktreeAddPath(['-b', 'topic', '.claude/worktrees/topic', 'origin/main'])).toBe(
-      '.claude/worktrees/topic',
+/** `git worktree add ...` を解析し、平易な形として許すかを返す。 */
+function plainWorktreeAdd(source: string): boolean {
+  const result = parseCommands(source, '/work');
+  if (result.kind !== 'parsed') return false;
+  const command = result.commands.find((entry) => entry.name === 'git');
+  if (!command) throw new Error(`no git command: ${source}`);
+  return isPlainWorktreeAdd(gitTarget(command).args.slice(1), command.source);
+}
+
+describe('isPlainWorktreeAdd', () => {
+  test('正式な綴りのオプションと .claude/worktrees/<name> は許す', () => {
+    expect(plainWorktreeAdd('git worktree add -b topic .claude/worktrees/topic origin/main')).toBe(true);
+    expect(plainWorktreeAdd('git worktree add -B topic --lock --reason wip .claude/worktrees/t')).toBe(true);
+    expect(plainWorktreeAdd("git worktree add --lock --reason 'work in progress' .claude/worktrees/t")).toBe(
+      true,
     );
-    expect(worktreeAddPath(['-B', 'topic', '--lock', '--reason', 'wip', '.claude/worktrees/t'])).toBe(
-      '.claude/worktrees/t',
-    );
-    expect(worktreeAddPath(['--detach', '-f', '.claude/worktrees/d', 'HEAD'])).toBe('.claude/worktrees/d');
-    expect(worktreeAddPath(['--lock', '--reason=wip', '.claude/worktrees/r'])).toBe('.claude/worktrees/r');
-    expect(worktreeAddPath(['./.claude/worktrees/a'])).toBe('.claude/worktrees/a');
-    expect(worktreeAddPath(['.claude/worktrees/../../../outside'])).toBe('../outside');
+    expect(plainWorktreeAdd('git worktree add --detach -f .claude/worktrees/d HEAD')).toBe(true);
+    expect(plainWorktreeAdd('git worktree add --lock --reason=wip .claude/worktrees/r')).toBe(true);
   });
 
-  test('git の解析と読み違えうる書き方は undefined（呼び出し側で止める）', () => {
-    // 長いオプションの前置き（git は --reas を --reason と読む）
-    expect(worktreeAddPath(['--lock', '--reas', '.claude/worktrees/x', '../outside'])).toBeUndefined();
-    // 短いオプションの束・値の詰め書き
-    expect(worktreeAddPath(['-fb', 'topic', '.claude/worktrees/x'])).toBeUndefined();
-    expect(worktreeAddPath(['-btopic', '../outside'])).toBeUndefined();
-    // オプションの終わりの印
-    expect(worktreeAddPath(['--end-of-options', '-x', '.claude/worktrees/a'])).toBeUndefined();
-    expect(worktreeAddPath(['--', '.claude/worktrees/y'])).toBeUndefined();
-    // 動的な語（展開後に何語に分かれるか分からない）
-    expect(worktreeAddPath(['-b', undefined, '.claude/worktrees/y'])).toBeUndefined();
-    expect(worktreeAddPath([undefined, '.claude/worktrees/a'])).toBeUndefined();
-    // glob（シェルが展開し、.[.] が .. になりうる）
-    expect(worktreeAddPath(['.claude/worktrees/.[.]/.[.]/empty'])).toBeUndefined();
-    expect(worktreeAddPath(['.claude/worktrees/.?/.?/empty'])).toBeUndefined();
-    expect(worktreeAddPath(['.claude/worktrees/*'])).toBeUndefined();
-    expect(worktreeAddPath(['--lock', '--reason', '--[ar]*', '.claude/worktrees/y', '../evil'])).toBeUndefined();
-    expect(worktreeAddPath(['-b', 't*', '.claude/worktrees/y'])).toBeUndefined();
-    // 位置引数の数が合わない
-    expect(worktreeAddPath(['-b', 'topic'])).toBeUndefined();
-    expect(worktreeAddPath(['.claude/worktrees/a', 'HEAD', 'extra'])).toBeUndefined();
+  test('作成先が正規形でなければ止める', () => {
+    expect(plainWorktreeAdd('git worktree add ../outside')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add ./.claude/worktrees/a')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add .claude/worktrees/')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add .claude/worktrees/..')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add .claude/worktrees/x/../../../outside')).toBe(false);
+  });
+
+  test('git の解析と読み違えうるオプションは止める', () => {
+    expect(plainWorktreeAdd('git worktree add --lock --reas .claude/worktrees/x ../outside')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add -fb topic .claude/worktrees/x')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add -btopic ../outside')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add --end-of-options -x .claude/worktrees/a')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add -- .claude/worktrees/y')).toBe(false);
+  });
+
+  test('bash が展開・結合する綴りは止める', () => {
+    expect(plainWorktreeAdd('git worktree add .claude/worktrees/.[.]/.[.]/empty')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add --lock --reason --[ar]* .claude/worktrees/y ../evil')).toBe(
+      false,
+    );
+    expect(plainWorktreeAdd('git worktree add -b x .claude/worktrees/x\\\n/../../../outside')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add -b $B .claude/worktrees/y')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add -b {x,--reason} .claude/worktrees/y ../e')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add ".claude/worktrees/a"')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add ~/w')).toBe(false);
+  });
+
+  test('位置引数の数が合わなければ止める', () => {
+    expect(plainWorktreeAdd('git worktree add -b topic')).toBe(false);
+    expect(plainWorktreeAdd('git worktree add .claude/worktrees/a HEAD extra')).toBe(false);
   });
 });

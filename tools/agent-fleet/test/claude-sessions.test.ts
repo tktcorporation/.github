@@ -110,16 +110,26 @@ describe('isClaudeArgv', () => {
 });
 
 describe('isClaudeScriptCommand', () => {
+  const files = (...paths: string[]) => (path: string) => paths.includes(path);
+
   test('runtime 経由の Claude CLI を ps の 1 行から見分ける', () => {
-    expect(isClaudeScriptCommand('node /usr/local/bin/claude --resume x')).toBe(true);
-    expect(isClaudeScriptCommand('node /Users/a/Application Support/bin/claude -p')).toBe(true);
-    expect(isClaudeScriptCommand('node /opt/homebrew/bin/claude')).toBe(true);
+    expect(isClaudeScriptCommand('node /usr/local/bin/claude --resume x', files('/usr/local/bin/claude'))).toBe(
+      true,
+    );
+    const spaced = '/Users/a/Application Support/bin/claude';
+    expect(isClaudeScriptCommand(`node ${spaced} -p`, files(spaced))).toBe(true);
   });
 
-  test('引数に claude があるだけなら扱わない', () => {
-    expect(isClaudeScriptCommand('node server.js claude')).toBe(false);
-    expect(isClaudeScriptCommand('node')).toBe(false);
-    expect(isClaudeScriptCommand('node /opt/Claude')).toBe(false);
+  test('引数に claude があるだけ・実在しない・曖昧なら扱わない', () => {
+    expect(
+      isClaudeScriptCommand('/usr/local/bin/node /srv/app.js --data-dir /var/lib/claude', files('/srv/app.js')),
+    ).toBe(false);
+    expect(isClaudeScriptCommand('bun --cwd /Users/me/src/claude run dev', files())).toBe(false);
+    expect(isClaudeScriptCommand('node /usr/local/bin/claude', files())).toBe(false);
+    expect(isClaudeScriptCommand('node server.js claude', files('server.js'))).toBe(false);
+    expect(isClaudeScriptCommand('node', files())).toBe(false);
+    expect(isClaudeScriptCommand('node /opt/Claude', files('/opt/Claude'))).toBe(false);
+    expect(isClaudeScriptCommand('node /a /a/b/claude', files('/a', '/a/b/claude'))).toBe(false);
   });
 });
 
