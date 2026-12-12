@@ -120,7 +120,7 @@ describe('resolveRepoRoots', () => {
 describe('outside-repo-notice', () => {
   const notice = join(scripts, 'outside-repo-notice.mjs');
   const runNotice = (input, env = {}) =>
-    spawnSync('node', [notice], { input: typeof input === 'string' ? input : JSON.stringify(input), env: { ...process.env, CLAUDE_PLUGIN_DATA: '', ...env }, encoding: 'utf8' });
+    spawnSync('node', [notice], { input: typeof input === 'string' ? input : JSON.stringify(input), env: { ...process.env, CLAUDE_PLUGIN_DATA: '', CLAUDE_PROJECT_DIR: '/nonexistent', ...env }, encoding: 'utf8' });
 
   test('cwd がリポジトリの外で git・gh や GitHub のツールを使うときだけ、直下のリポジトリへの cd を知らせる', () => {
     const { home, repo } = workspace();

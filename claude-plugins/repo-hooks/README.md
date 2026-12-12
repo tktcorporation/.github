@@ -21,12 +21,13 @@ claude.ai のプロジェクトのクラウドのスレッドはリポジトリ�
 - 対象は、設定（`.claude/settings.json` か `settings.local.json`）を持ち、`origin` の owner が `tktcorporation`（`REPO_HOOKS_OWNERS` で変えられる）の git リポジトリ。
 - 入力の `cwd` のリポジトリが対象なら、それを使う。そうでなければ、ファイルのツールが触るパス（`file_path`・`notebook_path`・`path`）のリポジトリを使う。
   コマンドの文字列やリポジトリ名からは推し量らない。
-- どのパスも、それを含む作業ツリーを git に 1 回尋ねて決める。Claude Code 自身も 1 つのディレクトリの設定だけを読み、入れ子のリポジトリを
+- どのパスも、それを含む作業ツリーを git に尋ねて決め、たどり方は git に任せる。Claude Code 自身も 1 つのディレクトリの設定だけを読み、入れ子のリポジトリを
   探しに行かない（hooks の文書の `CLAUDE_PROJECT_DIR` と `/cd`）。
 - 信頼はフォルダ単位で決め、ブランチやコミットの出どころでは判定し直さない（Claude Code のワークスペースの信頼、VS Code の Workspace Trust と同じ単位）。
   実行する command は配布元に書いたものだが、command が呼ぶスクリプトはチェックアウト中の作業ツリーのものになる。
 - Claude Code 自身がフォルダの hooks を動かすセッションでは、何もしない（二重に動かさない）。
-- `cwd` がリポジトリの外で、`cwd` の直下に対象のリポジトリがあるとき、Bash の git・gh や配布元の hooks が見る MCP のツールを使うと、
+- `cwd` がリポジトリの外で、`cwd` の直下に対象のリポジトリがあるとき、Bash の git・gh や、配布元の PreToolUse の matcher のうち MCP のツールだけを名指しするもの（`mcp__` を含み Bash に当たらないもの）に
+  当たるツールを使うと、
   `scripts/outside-repo-notice.mjs` がリポジトリへの `cd` を知らせる（止めはしない）。
 
 ## 動かせなかったとき
