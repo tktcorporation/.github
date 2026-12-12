@@ -103,7 +103,8 @@ export function governedChildren(cwd, owners = DEFAULT_OWNERS) {
     return readdirSync(cwd, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
       .map((entry) => join(cwd, entry.name))
-      .filter((dir) => existsSync(join(dir, '.git')) && hasRepoSettings(dir) && isAllowedRepo(dir, owners));
+      // cd した後に対象になるものだけを知らせるので、対象を決めるときと同じく git に最上位を尋ねる。
+      .filter((dir) => existsSync(join(dir, '.git')) && locate(dir).root === realpathOrNull(dir) && eligible(dir, owners));
   } catch {
     return [];
   }

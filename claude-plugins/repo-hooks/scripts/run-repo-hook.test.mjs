@@ -169,6 +169,15 @@ describe('outside-repo-notice', () => {
   });
   test('存在しない cwd・相対パスの cwd では候補を出さない', () => {
     assert.deepEqual(governedChildren('/nonexistent/place'), []);
+    // git が自分の最上位として扱わない .git（空のディレクトリ）を持つフォルダは、cd しても対象にならないので知らせない
+    const { home: parent } = workspace({ hooks: {}, name: 'parent' });
+    const parentRepo = join(parent, 'parent');
+    rmSync(join(parentRepo, '.claude'), { recursive: true });
+    const child = join(parentRepo, 'child');
+    mkdirSync(join(child, '.git'), { recursive: true });
+    mkdirSync(join(child, '.claude'));
+    writeFileSync(join(child, '.claude', 'settings.json'), '{}');
+    assert.deepEqual(governedChildren(parentRepo), []);
     assert.deepEqual(governedChildren('relative/place'), []);
     assert.deepEqual(governedChildren(undefined), []);
   });
@@ -502,6 +511,20 @@ describe('decide', () => {
     }
     const write = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(repo, '.git', 'config') } };
     assert.ok(decide({ input: write, matcher: 'Write', onFailure: 'block', command: 'gate', env }).nothing);
+    // bare のリポジトリも外として扱う
+    const bare = join(home, 'bare.git');
+    execFileSync('git', ['init', '-q', '--bare', bare]);
+    mkdirSync(join(bare, '.claude'));
+    writeFileSync(join(bare, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } }));
+    assert.ok(decide({ input: stopInput(bare), matcher: '', onFailure: 'block', command: 'gate', env }).nothing);
+    assert.ok(decide({ input: { ...write, tool_input: { file_path: join(bare, 'a.txt') } }, matcher: 'Write', onFailure: 'block', command: 'gate', env }).nothing);
+  });
+  test('REPO_HOOKS_OWNERS で許可する owner を変えられる（カンマ区切り、前後の空白は無視）', () => {
+    const { home, repo } = workspace({ hooks: { Stop: [command('gate')] } });
+    const { repo: theirs } = workspace({ hooks: { Stop: [command('gate')] }, home, name: 'theirs', remote: 'https://github.com/someone-else/theirs' });
+    const owners = { ...env, REPO_HOOKS_OWNERS: ' someone-else , another ' };
+    assert.deepEqual(decide({ input: stopInput(theirs), matcher: '', onFailure: '', command: 'gate', env: owners }), { run: { root: theirs, cwd: theirs } });
+    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env: owners }).nothing);
   });
   test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
     const { repo } = workspace();

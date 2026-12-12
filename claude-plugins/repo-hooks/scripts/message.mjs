@@ -42,7 +42,7 @@ function quote(value) {
   return JSON.stringify(short).replace(UNSAFE, escapeChar);
 }
 
-/** 文を作るタグ。say`git could not read the repository at ${path}` */
+/** 文を作るタグ。say`repo-hooks could not read ${file}` */
 export function say(strings, ...values) {
   // 関数として呼ぶと、引用しない文字列から Message を作れてしまう。タグとして呼んだときの文字列の配列だけを受け付ける。
   if (!Array.isArray(strings?.raw) || !Object.isFrozen(strings)) throw new TypeError('say is a template tag');
