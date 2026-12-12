@@ -639,7 +639,10 @@ export function worktreeAddPath(args: readonly (string | undefined)[]): string |
     positionals.push(value);
   }
   if (positionals.length < 1 || positionals.length > 2) return undefined;
-  return normalizeRelative(positionals[0]);
+  const [path] = positionals;
+  // glob を含む語はシェルが展開する（`.[.]` が `..` になりうる）ので、字面で判定しない
+  if (path === undefined || /[*?[]/u.test(path)) return undefined;
+  return normalizeRelative(path);
 }
 
 function normalizeRelative(path: string | undefined): string | undefined {
