@@ -11,7 +11,7 @@ import {
 } from './pr-review-gate.ts';
 import { createReviewEvidence, parseRoundArgs, writeReviewEvidence } from './review-evidence.ts';
 import { appendEntry, readEntries, readRecordedEntries, reviewTargetSha } from './review-count.ts';
-import { readDeliberation } from './deliberation.ts';
+import { deliberationErrorText, takeDeliberationArg } from './deliberation.ts';
 import {
   ASKED,
   CHECKPOINT_DECISIONS,
@@ -33,7 +33,6 @@ import {
 import type {
   CheckpointReason,
   CheckpointRejection,
-  DeliberationOutcome,
   DueState,
   Entry,
 } from './review-policy.ts';
@@ -93,6 +92,8 @@ function rejectionText(rejection: CheckpointRejection): string {
       return rejection.outcome === 'ask'
         ? `見直しの記録の結論は ask（ユーザーに聞く）です。ユーザーの回答を得てから ${ASKED} で記録してください。`
         : `見直しの記録の結論は proceed（推奨案で進める）です。replan で記録し、ユーザーには進める方針を報告してください。`;
+    case 'reused_deliberation':
+      return 'この見直しの記録は前の振り返りで使っています。今の状況で見直し直し、新しい記録を渡してください。';
     case 'note_too_short':
       return `診断メモが短すぎます。${noteGuide}`;
     default:
@@ -128,31 +129,17 @@ if (countArg === 'checkpoint') {
     console.error(usage);
     process.exit(1);
   }
-  const flagIndex = rest.indexOf('--deliberation');
-  let deliberation: DeliberationOutcome | null = null;
-  let noteWords = rest;
-  if (flagIndex !== -1) {
-    const path = rest[flagIndex + 1];
-    if (path === undefined) {
-      console.error(usage);
-      process.exit(1);
-    }
-    const result = await readDeliberation(path);
-    if (!result.ok) {
-      console.error(
-        `見直しの記録に足りないところがあります（.claude/skills/rethink-before-asking/SKILL.md）:\n- ${result.errors.join('\n- ')}`,
-      );
-      process.exit(1);
-    }
-    deliberation = result.record.outcome;
-    noteWords = [...rest.slice(0, flagIndex), ...rest.slice(flagIndex + 2)];
+  const taken = await takeDeliberationArg(rest);
+  if (!taken.ok) {
+    console.error(deliberationErrorText(taken.errors));
+    process.exit(1);
   }
   const verdict = judgeCheckpoint(
     await readEntries(),
     decision,
-    noteWords.join(' '),
+    taken.rest.join(' '),
     await reviewTargetSha(),
-    deliberation,
+    taken.deliberation,
   );
   if (verdict.kind === 'reject') {
     console.error(rejectionText(verdict.rejection));

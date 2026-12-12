@@ -7,14 +7,24 @@ import {
   MAX_REVIEW_PASSES,
   parseDeliberation,
   proceedBlockers,
+  deliberationDigest,
   readDeliberation,
   renderMessage,
+  takeDeliberationArg,
 } from './deliberation';
 
 /** スキルに載せている記録の例。ドキュメントの例が検査に通らなくなったら、ここで気づく。 */
 const examplePath = join(import.meta.dir, '../skills/rethink-before-asking/example.json');
 const example = (await Bun.file(examplePath).json()) as Deliberation;
-const clone = (): Deliberation => structuredClone(example);
+/** 例の URL は説明用ドメインなので、実在しうるドメインに差し替えた記録を基準にする。 */
+const valid: Deliberation = {
+  ...example,
+  precedents: example.precedents.map((precedent, index) => ({
+    ...precedent,
+    url: `https://docs.source${index}.dev/page`,
+  })),
+};
+const clone = (): Deliberation => structuredClone(valid);
 
 function errorsOf(input: unknown): string[] {
   const result = parseDeliberation(input);
@@ -22,9 +32,26 @@ function errorsOf(input: unknown): string[] {
 }
 
 describe('parseDeliberation', () => {
-  test('スキルの例は検査に通る', () => {
-    const result = parseDeliberation(example);
-    expect(result.ok).toBe(true);
+  test('スキルの例は、出典を実在しうる URL に替えれば検査に通る', () => {
+    expect(parseDeliberation(valid).ok).toBe(true);
+  });
+
+  test('スキルの例をそのまま渡しても通らない（説明用ドメインは出典にならない）', () => {
+    expect(errorsOf(example).join('\n')).toContain('説明用ドメイン');
+    for (const host of ['example.org', 'docs.example', 'site.test', 'a.invalid']) {
+      const record = clone();
+      record.precedents[0].url = `https://${host}/page`;
+      expect(errorsOf(record).join('\n')).toContain('説明用ドメイン');
+    }
+  });
+
+  test('フラグメント・クエリ・末尾のスラッシュだけが違う URL は同じ出典とみなす', () => {
+    const base = valid.precedents[0].url;
+    for (const variant of [`${base}#section`, `${base}?utm=x`, `${base}/`]) {
+      const record = clone();
+      record.precedents[1].url = variant;
+      expect(errorsOf(record).join('\n')).toContain('別々の出典を 2 件以上');
+    }
   });
 
   test('前例は別々の https の出典が 2 件以上要る', () => {
@@ -144,5 +171,39 @@ describe('readDeliberation', () => {
     const broken = join(dir, 'broken.json');
     await writeFile(broken, '{');
     expect(await readDeliberation(broken)).toMatchObject({ ok: false });
+  });
+
+  test('指紋は書式の違いに左右されず、中身が変われば変わる', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deliberation-'));
+    const compact = join(dir, 'compact.json');
+    const pretty = join(dir, 'pretty.json');
+    await writeFile(compact, JSON.stringify(valid));
+    await writeFile(pretty, JSON.stringify(valid, null, 2));
+    const first = await readDeliberation(compact);
+    const second = await readDeliberation(pretty);
+    expect(first.ok && second.ok && first.digest === second.digest).toBe(true);
+    expect(first.ok && first.digest === deliberationDigest(valid)).toBe(true);
+    const changed = clone();
+    changed.problem = `${changed.problem} 追加の制約あり。`;
+    expect(deliberationDigest(changed)).not.toBe(deliberationDigest(valid));
+  });
+});
+
+describe('takeDeliberationArg', () => {
+  test('フラグを取り除いた残りの引数と、結論・指紋を返す', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deliberation-'));
+    const path = join(dir, 'record.json');
+    await writeFile(path, JSON.stringify(valid));
+    const taken = await takeDeliberationArg(['診断', '--deliberation', path, 'メモ']);
+    expect(taken).toEqual({
+      ok: true,
+      deliberation: { outcome: 'proceed', digest: deliberationDigest(valid) },
+      rest: ['診断', 'メモ'],
+    });
+    expect(await takeDeliberationArg(['メモ'])).toEqual({ ok: true, deliberation: null, rest: ['メモ'] });
+    expect(await takeDeliberationArg(['--deliberation'])).toMatchObject({ ok: false });
+    expect(
+      await takeDeliberationArg(['--deliberation', path, '--deliberation', path]),
+    ).toMatchObject({ ok: false });
   });
 });

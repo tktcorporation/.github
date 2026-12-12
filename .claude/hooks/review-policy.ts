@@ -80,7 +80,7 @@ export const CHECKPOINT_DECISIONS = ['continue', 'replan', 'asked'] as const;
 export type CheckpointDecision = (typeof CHECKPOINT_DECISIONS)[number];
 export const isCheckpointDecision = (value: string): value is CheckpointDecision =>
   CHECKPOINT_DECISIONS.some((decision) => decision === value);
-/** ユーザーへの確認が必須のとき、受理される唯一の決定。 */
+/** ユーザーに確認して方針を決めた、という決定。見直しの記録の結論が ask のときに使う。 */
 export const ASKED = 'asked' satisfies CheckpointDecision;
 
 export type Entry =
@@ -282,7 +282,7 @@ export function checkpointState(allEntries: Entry[]): CheckpointState {
   const counts = window.map((round) => round.count);
   const totalRounds = roundsOf(entries).length;
   if (window.length < CHECKPOINT_INTERVAL) return { status: 'clear', counts, totalRounds };
-  // 長期化したレビューは、件数が停滞しているかに関係なくユーザーの判断を要する。
+  // 長期化したレビューは、件数が停滞しているかに関係なく、方針を変えずに続けることを認めない。
   const reason: CheckpointReason | null =
     totalRounds >= LONG_REVIEW_ROUNDS
       ? { kind: 'long', totalRounds }
@@ -324,6 +324,8 @@ export type CheckpointRejection =
   | { kind: 'needs_deliberation'; decision: CheckpointDecision }
   /** 見直しの記録の結論（聞く・進める）と、記録しようとした決定が合わない。 */
   | { kind: 'outcome_mismatch'; outcome: DeliberationOutcome; decision: CheckpointDecision }
+  /** 前の振り返りで使った見直しの記録を、もう一度使おうとした。 */
+  | { kind: 'reused_deliberation' }
   | { kind: 'note_too_short' };
 export type CheckpointVerdict =
   /** entries は追記後の全記録、entry は追記した振り返り。 */
@@ -335,6 +337,14 @@ export type CheckpointVerdict =
  * ask はユーザーに聞く、proceed は推奨案で進めて報告する。記録が無い・検査に通らないときは null。
  */
 export type DeliberationOutcome = 'ask' | 'proceed';
+
+/** 検査を通った見直しの記録。digest は記録の指紋で、振り返りのメモの先頭に残す。 */
+export interface DeliberationRef {
+  outcome: DeliberationOutcome;
+  digest: string;
+}
+
+export const deliberationTag = (ref: DeliberationRef): string => `[見直し ${ref.outcome} ${ref.digest}]`;
 
 /**
  * 停滞・長期化（reason あり）では、方針を変えずに続ける continue を受理しない。その代わり、
@@ -348,7 +358,7 @@ export function judgeCheckpoint(
   decision: CheckpointDecision,
   note: string,
   sha: string,
-  deliberation: DeliberationOutcome | null = null,
+  deliberation: DeliberationRef | null = null,
 ): CheckpointVerdict {
   const state = checkpointState(entries);
   if (state.status === 'clear') {
@@ -361,22 +371,29 @@ export function judgeCheckpoint(
     };
   }
   const needsDeliberation = decision === ASKED || (state.reason !== null && decision === 'replan');
-  if (needsDeliberation) {
-    if (deliberation === null) {
-      return { kind: 'reject', rejection: { kind: 'needs_deliberation', decision } };
-    }
-    const expected: CheckpointDecision = deliberation === 'ask' ? ASKED : 'replan';
+  if (needsDeliberation && deliberation === null) {
+    return { kind: 'reject', rejection: { kind: 'needs_deliberation', decision } };
+  }
+  // 記録を渡したなら、定期の振り返りでも結論に従わせる。ask の記録で replan を選ぶと、
+  // 要件を緩める案などを聞かずに進められてしまうため。
+  if (deliberation !== null) {
+    const expected: CheckpointDecision = deliberation.outcome === 'ask' ? ASKED : 'replan';
     if (decision !== expected) {
       return {
         kind: 'reject',
-        rejection: { kind: 'outcome_mismatch', outcome: deliberation, decision },
+        rejection: { kind: 'outcome_mismatch', outcome: deliberation.outcome, decision },
       };
+    }
+    const tag = deliberationTag(deliberation);
+    if (entries.some((entry) => entry.kind === 'checkpoint' && entry.note.includes(tag))) {
+      return { kind: 'reject', rejection: { kind: 'reused_deliberation' } };
     }
   }
   const text = normalizeNote(note);
   if (text.length < MIN_NOTE_LENGTH) {
     return { kind: 'reject', rejection: { kind: 'note_too_short' } };
   }
-  const entry: Entry = { kind: 'checkpoint', decision, sha, note: text };
+  const recorded = deliberation === null ? text : `${deliberationTag(deliberation)} ${text}`;
+  const entry: Entry = { kind: 'checkpoint', decision, sha, note: recorded };
   return { kind: 'accept', entries: [...entries, entry], entry };
 }

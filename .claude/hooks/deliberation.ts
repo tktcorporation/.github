@@ -13,6 +13,7 @@
  *
  * 書き方は .claude/skills/rethink-before-asking/SKILL.md を参照。
  */
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 /** 独立の見直しを何回まで回すか。これで変わらなければ、本人に聞く。 */
@@ -80,13 +81,22 @@ const MIN_TEXT = 10;
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** 説明用に予約されたドメイン（RFC 2606・6761）。実際に読んだページの出典にはならない。 */
+const RESERVED_HOST = /(?:^|\.)(?:example\.(?:com|net|org)|example|test|invalid|localhost)$/u;
+
 function httpsUrl(value: string): URL | null {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname.includes('.') ? url : null;
+    if (url.protocol !== 'https:' || !url.hostname.includes('.')) return null;
+    return RESERVED_HOST.test(url.hostname) ? null : url;
   } catch {
     return null;
   }
+}
+
+/** 同じページを別の出典に数えないよう、フラグメント・クエリ・末尾のスラッシュを落として比べる。 */
+function sourceKey(url: URL): string {
+  return `${url.hostname}${url.pathname.replace(/\/+$/u, '')}`.toLowerCase();
 }
 
 /** 推奨案が、ユーザーに聞かずに進めてよい条件。どれか 1 つでも外れたら聞く。 */
@@ -129,6 +139,7 @@ export function parseDeliberation(input: unknown): ParseResult {
   const problem = text(input, 'problem', '記録');
 
   const precedents: Precedent[] = [];
+  const sources = new Set<string>();
   if (!Array.isArray(input.precedents)) {
     errors.push('precedents は配列で書いてください');
   } else {
@@ -139,10 +150,17 @@ export function parseDeliberation(input: unknown): ParseResult {
         return;
       }
       const url = typeof raw.url === 'string' ? raw.url.trim() : '';
-      if (httpsUrl(url) === null) errors.push(`${where}.url は実際に読んだページの https の URL で書いてください`);
+      const parsed = httpsUrl(url);
+      if (parsed === null) {
+        errors.push(
+          `${where}.url は実際に読んだページの https の URL で書いてください（example.com などの説明用ドメインは使えません）`,
+        );
+      } else {
+        sources.add(sourceKey(parsed));
+      }
       precedents.push({ url, finding: text(raw, 'finding', where) });
     });
-    const distinct = new Set(precedents.map((precedent) => precedent.url)).size;
+    const distinct = sources.size;
     if (distinct < MIN_PRECEDENTS) {
       errors.push(`前例は別々の出典を ${MIN_PRECEDENTS} 件以上書いてください（今は ${distinct} 件）`);
     }
@@ -304,19 +322,65 @@ export function renderMessage(record: Deliberation): string {
   return lines.join('\n');
 }
 
-export async function readDeliberation(path: string): Promise<ParseResult> {
+/**
+ * 記録の指紋。振り返りの記録に残し、同じ見直しの記録を別の振り返りに使い回していないかを確かめる。
+ * 検査済みの中身から作るので、空白や項目の並びを変えただけでは別の記録にならない。
+ */
+export function deliberationDigest(record: Deliberation): string {
+  return createHash('sha256').update(JSON.stringify(record)).digest('hex').slice(0, 16);
+}
+
+export type ReadResult =
+  | { ok: true; record: Deliberation; digest: string }
+  | { ok: false; errors: string[] };
+
+export async function readDeliberation(path: string): Promise<ReadResult> {
   let raw: string;
   try {
     raw = await readFile(path, 'utf8');
   } catch {
     return { ok: false, errors: [`記録ファイル ${path} を読めません`] };
   }
+  let parsed: unknown;
   try {
-    return parseDeliberation(JSON.parse(raw));
+    parsed = JSON.parse(raw);
   } catch {
     return { ok: false, errors: [`記録ファイル ${path} が JSON として読めません`] };
   }
+  const result = parseDeliberation(parsed);
+  return result.ok ? { ...result, digest: deliberationDigest(result.record) } : result;
 }
+
+export const DELIBERATION_FLAG = '--deliberation';
+
+/**
+ * 記録用の CLI の引数から `--deliberation <ファイル>` を取り出して検査する。
+ * 指定が無ければ deliberation は null。値の欠けや検査の失敗は errors で返す。
+ */
+export async function takeDeliberationArg(
+  args: string[],
+): Promise<
+  | { ok: true; deliberation: { outcome: Outcome; digest: string } | null; rest: string[] }
+  | { ok: false; errors: string[] }
+> {
+  const index = args.indexOf(DELIBERATION_FLAG);
+  if (index === -1) return { ok: true, deliberation: null, rest: args };
+  const path = args[index + 1];
+  if (path === undefined) return { ok: false, errors: [`${DELIBERATION_FLAG} の後に記録ファイルを指定してください`] };
+  if (args.indexOf(DELIBERATION_FLAG, index + 1) !== -1) {
+    return { ok: false, errors: [`${DELIBERATION_FLAG} は 1 回だけ指定してください`] };
+  }
+  const result = await readDeliberation(path);
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    deliberation: { outcome: result.record.outcome, digest: result.digest },
+    rest: [...args.slice(0, index), ...args.slice(index + 2)],
+  };
+}
+
+export const deliberationErrorText = (errors: string[]): string =>
+  `見直しの記録に足りないところがあります（.claude/skills/rethink-before-asking/SKILL.md）:\n- ${errors.join('\n- ')}`;
 
 if (import.meta.main) {
   const [mode, path] = process.argv.slice(2);
@@ -326,9 +390,7 @@ if (import.meta.main) {
   }
   const result = await readDeliberation(path);
   if (!result.ok) {
-    console.error(
-      `見直しの記録に足りないところがあります（.claude/skills/rethink-before-asking/SKILL.md）:\n- ${result.errors.join('\n- ')}`,
-    );
+    console.error(deliberationErrorText(result.errors));
     process.exit(1);
   }
   console.log(mode === 'render' ? renderMessage(result.record) : `見直しの記録は揃っています（outcome: ${result.record.outcome}）。`);
