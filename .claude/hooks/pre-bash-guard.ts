@@ -24,6 +24,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   gitTarget,
+  worktreeAddPath,
   parseCommands,
   wordValue,
   type ShellWord,
@@ -326,7 +327,7 @@ for (const entry of commands) {
   if (!entry.direct || entry.name !== 'git') continue;
   const target = gitTarget(entry);
   if (wordValue(target.subcommand) !== 'worktree' || wordValue(target.args[0]) !== 'add') continue;
-  const path = wordValue(target.args[1]);
+  const path = worktreeAddPath(target.args.slice(1).map(wordValue));
   if (path === undefined || !path.startsWith('.claude/worktrees/'))
     block('worktreeは.claude/worktrees/配下に作成してください。');
 }

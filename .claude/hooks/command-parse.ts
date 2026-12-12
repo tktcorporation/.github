@@ -6,7 +6,7 @@
  * `cd`, control flow, and subshell cwd are modeled. Aliases, dynamic executable names, function
  * bodies, external scripts, and code produced by pipelines remain opaque deliberate bypasses.
  */
-import { basename, resolve } from 'node:path';
+import { basename, posix, resolve } from 'node:path';
 import { ensureBashParserDeps } from './ensure-bash-parser-deps.ts';
 import type { SgNode } from '@ast-grep/napi';
 
@@ -595,6 +595,39 @@ export function gitTarget(command: SimpleCommand): GitTarget {
     subcommand: command.argv[index],
     args: command.argv.slice(index + 1),
   };
+}
+
+/**
+ * `git worktree add` の引数（`add` より後ろ）から作成先パスを取り出し、`./` や `..` を正規化して返す。
+ * `-b <branch>` などの値付きオプションを読み飛ばすので、`add -b topic <path>` の `-b` を作成先と取り違えない。
+ * 動的な語が混じる・作成先が無いときは undefined（呼び出し側で安全側に倒す）。
+ */
+export function worktreeAddPath(args: readonly (string | undefined)[]): string | undefined {
+  const VALUE_OPTIONS = new Set(['-b', '-B', '--reason']);
+  for (let index = 0; index < args.length; index++) {
+    const value = args[index];
+    if (value === undefined) return undefined;
+    if (value === '--') return normalizeRelative(args[index + 1]);
+    if (VALUE_OPTIONS.has(value)) {
+      index++;
+      continue;
+    }
+    if (value.startsWith('--')) continue;
+    if (value.startsWith('-') && value.length > 1) {
+      // -fb topic のような短いオプションの束。b/B が末尾なら次の引数が値になる。
+      const cluster = value.slice(1);
+      const at = cluster.search(/[bB]/u);
+      if (at === cluster.length - 1) index++;
+      continue;
+    }
+    return normalizeRelative(value);
+  }
+  return undefined;
+}
+
+function normalizeRelative(path: string | undefined): string | undefined {
+  if (path === undefined) return undefined;
+  return posix.normalize(path).replace(/^(\.\/)+/u, '');
 }
 
 function dynamicWord(reason: string): ShellWord {

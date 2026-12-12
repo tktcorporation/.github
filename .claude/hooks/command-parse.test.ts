@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { parseCommands } from './command-parse.ts';
+import { parseCommands, worktreeAddPath } from './command-parse.ts';
 
 /** 1 コマンドだけの source を解析し、そのコマンドが受け取る環境変数の名前を返す。 */
 function envNames(source: string): string[] {
@@ -18,5 +18,29 @@ describe('env の環境変数の扱い', () => {
 
   test('env -0 は環境変数を捨てない', () => {
     expect(envNames('FOO=1 env -0 BAR=2 git status')).toEqual(['BAR', 'FOO']);
+  });
+});
+
+describe('worktreeAddPath', () => {
+  test('値付きオプションを読み飛ばして作成先を返す', () => {
+    expect(worktreeAddPath(['-b', 'topic', '.claude/worktrees/topic', 'origin/main'])).toBe(
+      '.claude/worktrees/topic',
+    );
+    expect(worktreeAddPath(['-B', 'topic', '--reason', 'wip', '.claude/worktrees/t'])).toBe(
+      '.claude/worktrees/t',
+    );
+    expect(worktreeAddPath(['--detach', '-f', '.claude/worktrees/d'])).toBe('.claude/worktrees/d');
+    expect(worktreeAddPath(['-fb', 'topic', '.claude/worktrees/x'])).toBe('.claude/worktrees/x');
+    expect(worktreeAddPath(['--', '.claude/worktrees/y'])).toBe('.claude/worktrees/y');
+  });
+
+  test('作成先を正規化する', () => {
+    expect(worktreeAddPath(['./.claude/worktrees/a'])).toBe('.claude/worktrees/a');
+    expect(worktreeAddPath(['.claude/worktrees/../../../outside'])).toBe('../outside');
+  });
+
+  test('作成先が無い・動的なときは undefined', () => {
+    expect(worktreeAddPath(['-b', 'topic'])).toBeUndefined();
+    expect(worktreeAddPath([undefined, '.claude/worktrees/a'])).toBeUndefined();
   });
 });
