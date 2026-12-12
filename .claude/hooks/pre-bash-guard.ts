@@ -37,7 +37,7 @@ import { bashPrCreateDenyReason } from './pr-review-gate.ts';
 import { isPlacedWorktree, listWorktrees, recordWorktreeSnapshot } from './worktree-placement.ts';
 
 const text = await Bun.stdin.text();
-let input: { session_id?: string; cwd?: string; tool_input?: { command?: string } };
+let input: { session_id?: string; tool_use_id?: string; cwd?: string; tool_input?: { command?: string } };
 try {
   input = JSON.parse(text);
 } catch {
@@ -45,6 +45,7 @@ try {
 }
 const command = input?.tool_input?.command ?? '';
 // worktree の置き場所は実行後に git の状態で確かめる（post-bash-guard）。比べるため、このコマンドの直前の一覧を記録する
+const hasPostCheck = typeof input?.tool_use_id === 'string' && input.tool_use_id !== '';
 await recordWorktreeSnapshot(input).catch(() => undefined);
 // 関数宣言にしているのは、never を返すことを呼び出し側の型の絞り込みに効かせるため
 function block(message: string): never {
@@ -333,7 +334,14 @@ for (const entry of commands) {
   // 字面で作成先が外と分かるときだけ先に止める。読めない書き方（動的な語、場所の分からない cd など）は通し、
   // 実行後に post-bash-guard が git の状態で確かめる
   const destination = worktreeAddDestination(target.args.slice(1));
-  if (destination === undefined || target.directory.kind !== 'known') continue;
+  if (destination === undefined || target.directory.kind !== 'known') {
+    // 実行後の確認は tool_use_id のある Claude Code だけで走る。無いエージェント（Cursor など）では従来どおり字面で止める
+    if (hasPostCheck) continue;
+    const literal = destination?.replace(/^\.\//u, '');
+    if (literal === undefined || !literal.startsWith('.claude/worktrees/'))
+      block('worktreeは.claude/worktrees/配下に作成してください。');
+    continue;
+  }
   const worktrees = await listWorktrees(target.directory.path);
   const main = worktrees?.[0];
   if (main !== undefined && !isPlacedWorktree(resolve(target.directory.path, destination), main, worktrees?.slice(1)))

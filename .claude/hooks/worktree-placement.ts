@@ -101,8 +101,9 @@ async function pruneOldSnapshots(directory: string): Promise<void> {
   }
 }
 
-/** Bash の前に呼ぶ。このコマンドの直前の worktree の一覧を記録する。 */
+/** Bash の前に呼ぶ。`worktree` を含むコマンドなら、その直前の worktree の一覧を記録する。 */
 export async function recordWorktreeSnapshot(input: unknown): Promise<void> {
+  if (!mayTouchWorktrees(input)) return;
   const path = await snapshotPath(input);
   if (path === null) return;
   const worktrees = await listWorktrees(repositoryOf(input));
