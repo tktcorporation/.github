@@ -25,7 +25,6 @@ import {
   chainOf,
   declaresHandler,
   firstTimeInSession,
-  isInside,
   nativeHooksActive,
   ownersFrom,
   resolveRepoRoots,
@@ -72,9 +71,10 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   // 止める hook は設定を読む前に確かめ済み。
   const reason = checked.has(root) ? null : untrustedReason(root);
   if (reason) return { skip: say`${basename(root)}: ${reason}`, block };
-  const cwd = typeof input?.cwd === 'string' && isInside(input.cwd, root) ? input.cwd : root;
-  // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd が root より下の別のリポジトリ（サブモジュール）の中なら、
-  // root までの間のリポジトリも owner によらず確かめる。動かす場所の作業ツリーはすべて確かめたものにする。
+  // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd のサブモジュールの並びに root があるときだけ cwd で動かし
+  // （root の履歴がサブモジュールのコミットを固定する）、root までの間のリポジトリも owner によらず確かめる。それ以外（root の中に
+  // 置いただけの別のクローンなど）は root の最上位で動かす。動かす場所の作業ツリーはすべて確かめたものにする。
+  const cwd = typeof input?.cwd === 'string' && chainOf(input.cwd).includes(root) ? input.cwd : root;
   for (const repo of chainOf(cwd)) {
     if (repo === root) break;
     if (checked.has(repo)) continue;

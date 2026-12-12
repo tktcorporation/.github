@@ -712,6 +712,15 @@ describe('decide', () => {
       gitIn(mod, 'config', '--unset', `branch.${gitIn(mod, 'symbolic-ref', '--short', 'HEAD')}.merge`);
     }
   });
+  test('root の中に置いただけの別のクローン（サブモジュールでない）が cwd なら、root の最上位で動かす', () => {
+    const { repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command('w') }] } });
+    const clone = join(repo, 'vendor', 'x');
+    mkdirSync(join(repo, 'vendor'));
+    execFileSync('git', ['init', '-q', clone]);
+    gitIn(clone, 'remote', 'add', 'origin', 'https://github.com/someone/x');
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: clone, tool_input: { file_path: join(repo, 'a.txt') } };
+    assert.deepEqual(decide({ input, matcher: 'Write', onFailure: '', command: 'w', env }), { run: { root: repo, cwd: repo } });
+  });
   test('cwd が信頼できるリポジトリでも、止める hook はファイルのパスの並びのリポジトリすべての信頼を確かめる', () => {
     const { home, repo } = workspace({ hooks: { PreToolUse: [{ matcher: 'Write', ...command('gate', { onFailure: 'block' }) }] } });
     const lib = join(home, 'lib');
