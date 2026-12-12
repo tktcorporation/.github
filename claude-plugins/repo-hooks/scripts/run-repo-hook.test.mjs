@@ -159,6 +159,10 @@ describe('outside-repo-notice', () => {
     const text = str(noticeFor({ tool_name: 'Bash', cwd: home, tool_input: { command: 'git push' } }, {}));
     assert.ok(text.includes('`cd` into the repository'), text);
     assert.ok(text.includes('"a\\u0060b"'), text);
+    const { home: other } = workspace({ name: 'a\nb' });
+    const newline = str(noticeFor({ tool_name: 'Bash', cwd: other, tool_input: { command: 'git push' } }, {}));
+    assert.ok(newline.includes('`cd` into the repository'), newline);
+    assert.ok(newline.includes('"a\\nb"'), newline);
   });
   test('存在しない cwd・相対パスの cwd では候補を出さない', () => {
     assert.deepEqual(governedChildren('/nonexistent/place'), []);
