@@ -216,10 +216,10 @@ export function convergenceReason(
  */
 export const CHECKPOINT_INTERVAL = 3;
 /**
- * 直近の収束より後のラウンドがこの数に達したら、指摘件数の傾向に関係なく、振り返りでユーザーへの
- * 確認を必須にする。件数は確率的に減ることがあり、レビューが長引いた事実そのものが、
- * 構造の見直しを促す十分な合図になる。振り返り間隔の整数倍にするので、この閾値に達した
- * 以降の振り返りは、すべて確認が必須になる。
+ * 直近の収束より後のラウンドがこの数に達したら、指摘件数の傾向に関係なく、振り返りで方針を変えずに
+ * 続けること（continue）を認めず、見直し（rethink-before-asking）を必須にする。件数は確率的に
+ * 減ることがあり、レビューが長引いた事実そのものが、構造の見直しを促す十分な合図になる。
+ * 振り返り間隔の整数倍にするので、この閾値に達した以降の振り返りは、すべて見直しが必須になる。
  */
 export const LONG_REVIEW_ROUNDS = CHECKPOINT_INTERVAL * 2;
 /** 診断メモの最小文字数。指摘の分類・構造的原因・他の解決策の検討を 1 文は書かせる。 */
@@ -346,6 +346,12 @@ export interface DeliberationRef {
 
 export const deliberationTag = (ref: DeliberationRef): string => `[見直し ${ref.outcome} ${ref.digest}]`;
 
+/** 記録の指紋が、前の振り返り・相談のメモに残っているか。結論に関係なく、同じ記録は 1 回しか使えない。 */
+export const usesDeliberation = (note: string, ref: DeliberationRef): boolean =>
+  [...note.matchAll(/\[見直し (?:ask|proceed) ([0-9a-f]+)\]/gu)].some(
+    (match) => match[1] === ref.digest,
+  );
+
 /**
  * 停滞・長期化（reason あり）では、方針を変えずに続ける continue を受理しない。その代わり、
  * 見直しを済ませたうえで、ユーザーに聞いた（asked）か、聞かずに進めてよい条件を満たす推奨案へ
@@ -359,6 +365,8 @@ export function judgeCheckpoint(
   note: string,
   sha: string,
   deliberation: DeliberationRef | null = null,
+  /** 使い回しを調べる記録。レビュー範囲で絞る前の全記録を渡す（rebase などで範囲から外れた振り返りも含める）。 */
+  history: Entry[] = entries,
 ): CheckpointVerdict {
   const state = checkpointState(entries);
   if (state.status === 'clear') {
@@ -384,8 +392,9 @@ export function judgeCheckpoint(
         rejection: { kind: 'outcome_mismatch', outcome: deliberation.outcome, decision },
       };
     }
-    const tag = deliberationTag(deliberation);
-    if (entries.some((entry) => entry.kind === 'checkpoint' && entry.note.includes(tag))) {
+    if (
+      history.some((entry) => entry.kind === 'checkpoint' && usesDeliberation(entry.note, deliberation))
+    ) {
       return { kind: 'reject', rejection: { kind: 'reused_deliberation' } };
     }
   }

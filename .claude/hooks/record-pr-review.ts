@@ -140,6 +140,7 @@ if (countArg === 'checkpoint') {
     taken.rest.join(' '),
     await reviewTargetSha(),
     taken.deliberation,
+    await readRecordedEntries(),
   );
   if (verdict.kind === 'reject') {
     console.error(rejectionText(verdict.rejection));

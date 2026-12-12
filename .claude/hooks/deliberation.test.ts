@@ -45,6 +45,13 @@ describe('parseDeliberation', () => {
     }
   });
 
+  test('クエリでページを選ぶサイトの別ページは、別の出典として数える', () => {
+    const record = clone();
+    record.precedents[0].url = 'https://news.ycombinator.com/item?id=1';
+    record.precedents[1].url = 'https://news.ycombinator.com/item?id=2&utm_source=x';
+    expect(parseDeliberation(record).ok).toBe(true);
+  });
+
   test('IP アドレスの出典は通さない', () => {
     for (const host of ['127.0.0.1', '10.0.0.1', '[::1]']) {
       const record = clone();
@@ -56,7 +63,7 @@ describe('parseDeliberation', () => {
   test('フラグメント・クエリ・末尾のスラッシュ・ホスト末尾のドットだけが違う URL は同じ出典とみなす', () => {
     const base = valid.precedents[0].url;
     const dotted = base.replace('.dev/', '.dev./');
-    for (const variant of [`${base}#section`, `${base}?utm=x`, `${base}/`, dotted]) {
+    for (const variant of [`${base}#section`, `${base}?utm_source=x`, `${base}/`, dotted]) {
       const record = clone();
       record.precedents[1].url = variant;
       expect(errorsOf(record).join('\n')).toContain('別々の出典を 2 件以上');
@@ -192,6 +199,12 @@ describe('readDeliberation', () => {
     const second = await readDeliberation(pretty);
     expect(first.ok && second.ok && first.digest === second.digest).toBe(true);
     expect(first.ok && first.digest === deliberationDigest(valid)).toBe(true);
+    const oneSpace = clone();
+    oneSpace.problem = `${oneSpace.problem} 補足。`;
+    const spaced = clone();
+    spaced.problem = `  ${spaced.problem}\n\n\t補足。 `;
+    spaced.precedents[0].url = `${spaced.precedents[0].url}/#top`;
+    expect(deliberationDigest(spaced)).toBe(deliberationDigest(oneSpace));
     const changed = clone();
     changed.problem = `${changed.problem} 追加の制約あり。`;
     expect(deliberationDigest(changed)).not.toBe(deliberationDigest(valid));

@@ -101,9 +101,20 @@ const IP_HOST = /^(?:\d+\.){3}\d+$|^\[/u;
 /** 末尾のドット（example.com.）は同じホストを指すので落として比べる。 */
 const hostOf = (url: URL): string => url.hostname.replace(/\.+$/u, '').toLowerCase();
 
-/** 同じページを別の出典に数えないよう、フラグメント・クエリ・末尾のスラッシュを落として比べる。 */
-function sourceKey(url: URL): string {
-  return `${hostOf(url)}${url.pathname.replace(/\/+$/u, '')}`.toLowerCase();
+/** 計測用のクエリ。ページの中身を変えないので、出典の比較では落とす。 */
+const TRACKING_PARAM = /^(?:utm_.+|fbclid|gclid|ref|ref_src)$/u;
+
+/**
+ * 出典の比較と記録の指紋に使う URL の正規形。同じページを別の出典に数えないよう、ホスト末尾のドット・
+ * フラグメント・パス末尾のスラッシュ・計測用のクエリを落とし、残るクエリは並べ替える。
+ * ページをクエリで選ぶサイト（item?id=1 と item?id=2 など）は別の出典のまま残る。
+ */
+export function sourceKey(url: URL): string {
+  const params = [...url.searchParams]
+    .filter(([key]) => !TRACKING_PARAM.test(key))
+    .sort(([a, av], [b, bv]) => a.localeCompare(b) || av.localeCompare(bv));
+  const query = params.length === 0 ? '' : `?${new URLSearchParams(params).toString()}`;
+  return `${hostOf(url)}${url.pathname.replace(/\/+$/u, '')}${query}`;
 }
 
 /** 推奨案が、ユーザーに聞かずに進めてよい条件。どれか 1 つでも外れたら聞く。 */
@@ -331,10 +342,19 @@ export function renderMessage(record: Deliberation): string {
 
 /**
  * 記録の指紋。振り返りの記録に残し、同じ見直しの記録を別の振り返りに使い回していないかを確かめる。
- * 検査済みの中身から作るので、空白や項目の並びを変えただけでは別の記録にならない。
+ * 検査済みの中身を正規化して作るので、JSON の書式・項目の並び・文中の空白の連なり・URL の書き方
+ * （sourceKey が同じとみなすもの）を変えただけでは別の記録にならない。文言を変えれば別の記録になる。
  */
 export function deliberationDigest(record: Deliberation): string {
-  return createHash('sha256').update(JSON.stringify(record)).digest('hex').slice(0, 16);
+  const canonical = JSON.stringify(record, (key, value) => {
+    if (typeof value !== 'string') return value;
+    if (key === 'url') {
+      const url = httpsUrl(value);
+      return url === null ? value : sourceKey(url);
+    }
+    return value.replace(/\s+/gu, ' ').trim();
+  });
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
 }
 
 export type ReadResult =

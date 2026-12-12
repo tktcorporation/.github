@@ -290,6 +290,17 @@ describe('judgeCheckpoint', () => {
     ).toBe('accept');
   });
 
+  test('レビュー範囲から外れた振り返りで使った記録も、使い回しとして拒否する', () => {
+    const first = judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head, proceed);
+    if (first.kind !== 'accept') throw new Error('expected accept');
+    // rebase などで前の振り返りが範囲から外れ、範囲内の記録には残っていない状況。
+    const inRange = rounds(5, 8, 6);
+    expect(judgeCheckpoint(inRange, 'replan', note, head, proceed, first.entries)).toMatchObject({
+      rejection: { kind: 'reused_deliberation' },
+    });
+    expect(judgeCheckpoint(inRange, 'replan', note, head, proceed).kind).toBe('accept');
+  });
+
   test('診断メモは 30 文字から受理し、29 文字は拒否する', () => {
     expect(judgeCheckpoint(rounds(8, 6, 4), 'continue', 'あ'.repeat(29), head)).toMatchObject({
       rejection: { kind: 'note_too_short' },

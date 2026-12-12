@@ -1,4 +1,4 @@
-import { deliberationTag, judgeConvergence } from './review-policy.ts';
+import { deliberationTag, judgeConvergence, usesDeliberation } from './review-policy.ts';
 import type { DeliberationRef, Round } from './review-policy.ts';
 
 /** PR の外部レビュー往復。ユーザー判断は回数と診断メモを一緒に持つ。 */
@@ -103,7 +103,7 @@ export const reusesDeliberation = (
   deliberation: DeliberationRef,
 ): boolean =>
   history.consultation.kind === 'answered' &&
-  history.consultation.note.includes(deliberationTag(deliberation));
+  usesDeliberation(history.consultation.note, deliberation);
 
 export type PushVerdict = 'allow' | 'consult_user' | 'review_locally';
 
