@@ -21,6 +21,14 @@ const OUTPUT = join(pluginRoot, 'hooks/hooks.json');
 /** そのまま写すフィールド。ほかのフィールドは扱いを決めていないので、生成を止めて気付けるようにする。 */
 const COPIED = ['statusMessage', 'onFailure', 'timeout', 'async', 'asyncRewake', 'if'];
 
+function matcherPattern(matcher, index) {
+  try {
+    return new RegExp(matcher);
+  } catch (error) {
+    throw new Error(`hooks.PreToolUse[${index}].matcher is not a valid regular expression: ${error.message}`);
+  }
+}
+
 // ファイルのツールの if のパスは、相対なら作業ディレクトリ、「/」1 つで始まれば設定ファイルの置き場所が基準になる
 // （hooks の文書・権限の規則の書式）。クラウドのスレッドではリポジトリが作業ディレクトリの下にあるとは限らず、
 // 生成した hook はプラグインの中にあるので、どの書き方でもリポジトリのファイルに当たる保証が無い。ファイルの
@@ -73,7 +81,7 @@ export function buildPluginHooks(settingsHooks) {
   // MCP のツールを見る matcher のうち、Bash に当たらないものだけに付ける（Bash に当たると知らせが二重になる）。
   const mcpMatchers = (settingsHooks?.PreToolUse ?? [])
     .map((group) => group.matcher)
-    .filter((matcher) => typeof matcher === 'string' && matcher.includes('mcp__') && !new RegExp(matcher).test('Bash'));
+    .filter((matcher, index) => typeof matcher === 'string' && matcher.includes('mcp__') && !matcherPattern(matcher, index).test('Bash'));
   const notice = { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/scripts/outside-repo-notice.mjs'] };
   hooks.PreToolUse = [...(hooks.PreToolUse ?? []), ...['Bash', ...new Set(mcpMatchers)].map((matcher) => ({ matcher, hooks: [notice] }))];
   return {

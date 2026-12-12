@@ -92,6 +92,14 @@ export function resolveRepoRoots(input, owners = DEFAULT_OWNERS) {
   return resolveTarget(input, owners).roots;
 }
 
+function isDirectoryPath(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * cwd の直下にある、設定を持ち許可した owner の git リポジトリ。対象を決めるのには使わず、cwd がリポジトリの
  * 外で hooks が動かなかったときに、どこへ cd すればよいかを知らせるためだけに使う（プロジェクトのスレッドは
@@ -101,8 +109,10 @@ export function governedChildren(cwd, owners = DEFAULT_OWNERS) {
   if (typeof cwd !== 'string' || !isAbsolute(cwd) || !existsSync(cwd)) return [];
   try {
     return readdirSync(cwd, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .filter((entry) => !entry.name.startsWith('.'))
       .map((entry) => join(cwd, entry.name))
+      // シンボリックリンク越しのリポジトリも cd すれば対象になるので、リンク先がディレクトリなら含める。
+      .filter((dir) => isDirectoryPath(dir))
       // cd した後に対象になるものだけを知らせるので、対象を決めるときと同じく git に最上位を尋ねる。
       .filter((dir) => existsSync(join(dir, '.git')) && locate(dir).root === realpathOrNull(dir) && eligible(dir, owners));
   } catch {

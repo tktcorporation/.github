@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -166,6 +166,13 @@ describe('outside-repo-notice', () => {
     const newline = str(noticeFor({ tool_name: 'Bash', cwd: other, tool_input: { command: 'git push' } }, {}));
     assert.ok(newline.includes('`cd` into the repository'), newline);
     assert.ok(newline.includes('"a\\nb"'), newline);
+  });
+  test('シンボリックリンクで置いたリポジトリも cd の候補に出す', () => {
+    const { repo } = workspace();
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'repo-hooks-link-')));
+    temps.push(home);
+    symlinkSync(repo, join(home, 'linked'));
+    assert.deepEqual(governedChildren(home), [join(home, 'linked')]);
   });
   test('存在しない cwd・相対パスの cwd では候補を出さない', () => {
     assert.deepEqual(governedChildren('/nonexistent/place'), []);
@@ -341,6 +348,18 @@ describe('declaresHandler（条件と止め方）', () => {
 });
 
 describe('firstTimeInSession', () => {
+  test('7 日より前のセッションの記録は消し、いまのセッションの記録は残す', async () => {
+    const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
+    temps.push(data);
+    const old = join(data, 'notices', 'old-session');
+    mkdirSync(old, { recursive: true });
+    const eightDaysAgo = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
+    utimesSync(old, eightDaysAgo, eightDaysAgo);
+    const { firstTimeInSession } = await import('./lib.mjs');
+    assert.equal(firstTimeInSession('t', { session_id: 's' }, { CLAUDE_PLUGIN_DATA: data }), true);
+    assert.equal(existsSync(old), false);
+    assert.equal(firstTimeInSession('t', { session_id: 's' }, { CLAUDE_PLUGIN_DATA: data }), false);
+  });
   test('同じ呼び出しの hook が並んで動いても、知らせるのは 1 つだけ', async () => {
     const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
     temps.push(data);
@@ -676,6 +695,7 @@ describe('generate-hooks', () => {
   });
   test('扱いを決めていない hook は生成を止める', () => {
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'http', url: 'https://example.com' }] }] }), /only command hooks/);
+    assert.throws(() => buildPluginHooks({ PreToolUse: [{ matcher: 'mcp__(', hooks: [{ type: 'command', command: 'true' }] }] }), /hooks\.PreToolUse\[0\]\.matcher is not a valid regular expression/);
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'x', args: ['y'] }] }] }), /unsupported keys args/);
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'node ${CLAUDE_PROJECT_DIR}/x.js' }] }] }), /without braces/);
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'echo ${HOME}' }] }] }), /without braces/);

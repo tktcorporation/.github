@@ -11,7 +11,7 @@ claude.ai のプロジェクトのクラウドのスレッドはリポジトリ�
 （Claude Code の settings の文書の「Settings in cloud sessions」）。プラグインの hooks はそこでも動くので、配る hooks と同じものを持たせる。
 
 - `hooks/hooks.json` は、このリポジトリの `.claude/settings.json` の hooks から `scripts/generate-hooks.mjs` が生成する（手で編集しない。CI が一致を確かめる）。
-  各 hook の command を `scripts/run-repo-hook.mjs` 経由に置き換え、ほかのキーはそのまま写す。
+  各 hook の command を `scripts/run-repo-hook.mjs` 経由に置き換え、`statusMessage`・`onFailure`・`timeout`・`async`・`asyncRewake`・`if` をそのまま写す。
 - `scripts/run-repo-hook.mjs` は対象のリポジトリを決め、**そのリポジトリ自身の設定が同じ hook を持つときだけ**、リポジトリを
   `CLAUDE_PROJECT_DIR` にして実行し、出力と終了コードをそのまま返す。何をしたかは `${CLAUDE_PLUGIN_DATA}/run-repo-hook.log` に残る（発火の確認用）。
 - 利用者と Claude へ出す文は `scripts/message.mjs` の `say` だけで作り、差し込む値は JSON の文字列として引用する（テストが静的に確かめる）。
@@ -48,7 +48,7 @@ hooks は検査の早期の知らせで、守るべき規則の最終的な強�
   （展開したアーカイブなど）の中で作業すると、その中のスクリプトが動く。Claude Code の信頼の確認はこの判定を通らない。
 - git が答えられないとき（git が無い、`safe.directory` で拒まれる、設定が壊れているなど）は、そのパスをリポジトリの外として扱い、
   止める hook も含めて何もせず、知らせもしない。
-- 動くのは配布元の `.claude/settings.json` にある `command` 型の hook だけ。生成できない hook（ほかの型、`${...}` の置き換え、ファイルのツールの `if`）があると生成を止める。
+- 動くのは配布元の `.claude/settings.json` にある `command` 型の hook だけ。生成できない hook（ほかの型、扱いを決めていないキー、`${...}` の置き換え、ファイルのツールの `if`）があると生成を止める。
 - Linux と macOS だけで動く。ラッパーが SIGKILL で止められると、子のプロセスは残る。
 - クラウドのスレッドかどうかは、文書に無い環境変数 `CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS=0` で判定する。Claude Code の更新後はログで発火を確かめる。
 
