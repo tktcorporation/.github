@@ -632,7 +632,8 @@ const WORKTREE_DESTINATION = /^\.claude\/worktrees\/[A-Za-z0-9_-][A-Za-z0-9._-]*
  * 許す形: `[正式なフラグ | -b/-B <値> | --reason <値> | --reason=<値>]... .claude/worktrees/<name> [<commit-ish>]`
  */
 export function isPlainWorktreeAdd(args: readonly ShellWord[], commandSource: string): boolean {
-  if (commandSource.includes('\\') || commandSource.includes('\n')) return false;
+  // 印字できる ASCII とタブだけを許す（\ は行継続とエスケープ、改行や CR・VT・FF はパーサーと bash で語の区切りが食い違う）
+  if (!/^[\x20-\x5b\x5d-\x7e\t]*$/u.test(commandSource)) return false;
   const plain = (word: ShellWord | undefined) =>
     word !== undefined && word.kind === 'literal' && PLAIN_WORD.test(word.source);
   const positionals: ShellWord[] = [];

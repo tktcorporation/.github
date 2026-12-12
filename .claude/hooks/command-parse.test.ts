@@ -64,6 +64,8 @@ describe('isPlainWorktreeAdd', () => {
     );
     expect(plainWorktreeAdd('git worktree add -b x .claude/worktrees/x\\\n/../../../outside')).toBe(false);
     expect(plainWorktreeAdd('git worktree add -b $B .claude/worktrees/y')).toBe(false);
+    for (const separator of ['\r', '\v', '\f'])
+      expect(plainWorktreeAdd(`git worktree add .claude/worktrees/x${separator}/../../../../evil`)).toBe(false);
     expect(plainWorktreeAdd('git worktree add -b {x,--reason} .claude/worktrees/y ../e')).toBe(false);
     expect(plainWorktreeAdd('git worktree add ".claude/worktrees/a"')).toBe(false);
     expect(plainWorktreeAdd('git worktree add ~/w')).toBe(false);

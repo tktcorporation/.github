@@ -97,6 +97,8 @@ export function isClaudeScriptCommand(
   isFile: (path: string) => boolean = isRegularFile,
 ): boolean {
   const line = command.trim();
+  // runtime が process.title を書き換えていると、1 行は `claude ...` になる
+  if (CLAUDE_PROGRAMS.has(line.split(/\s/u, 1)[0] ?? '')) return true;
   const rest = line.replace(/^\S+\s+/u, '');
   if (rest === line || !rest.startsWith('/')) return false;
   const scripts: string[] = [];
