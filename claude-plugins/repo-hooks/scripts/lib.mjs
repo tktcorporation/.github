@@ -385,8 +385,9 @@ function untrustedReasonOrThrow(root) {
       .flatMap(([, source, destination]) =>
         destination.startsWith('refs/')
           ? [{ pattern: refPattern(destination), trusted: names.includes(name) && source.startsWith('refs/heads/') }]
-          : // 写す先を短く書くと git が補う（+refs/heads/x:y は refs/heads/y へ）。補い方に頼らず、写しうる先をすべて信頼しない。
-            ['refs/heads/', 'refs/tags/', 'refs/remotes/'].map((prefix) => ({ pattern: refPattern(`${prefix}${destination}`), trusted: false })),
+          : // 写す先を短く書くと git が補う（y は refs/heads/y、heads/y・tags/t・remotes/o/x は前に refs/ を足す）。
+            // 補い方に頼らず、写しうる先をすべて信頼しない。
+            ['refs/', 'refs/heads/', 'refs/tags/', 'refs/remotes/'].map((prefix) => ({ pattern: refPattern(`${prefix}${destination}`), trusted: false })),
       ),
   );
   // origin のブランチだけを信頼する。タグは手元でも同じ名前空間に作れるので、写す refspec があっても信頼の材料にしない。

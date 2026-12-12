@@ -315,10 +315,17 @@ describe('untrustedReason', () => {
     assert.match(str(untrustedReason(repo)), /refs\/fork\/feature/);
     gitIn(repo, 'update-ref', '-d', 'refs/fork/feature');
     // 写す先を短く書いた refspec（git が refs/heads/ を補う）の先も見る
-    gitIn(repo, 'config', 'remote.fork.fetch', '+refs/heads/feat:feat2');
-    gitIn(repo, 'update-ref', 'refs/heads/feat2', forked);
-    assert.match(str(untrustedReason(repo)), /refs\/heads\/feat2/);
-    gitIn(repo, 'update-ref', '-d', 'refs/heads/feat2');
+    for (const [destination, ref] of [
+      ['feat2', 'refs/heads/feat2'],
+      ['heads/feat3', 'refs/heads/feat3'],
+      ['tags/t', 'refs/tags/t'],
+      ['remotes/origin/x', 'refs/remotes/origin/x'],
+    ]) {
+      gitIn(repo, 'config', 'remote.fork.fetch', `+refs/heads/feat:${destination}`);
+      gitIn(repo, 'update-ref', ref, forked);
+      assert.match(str(untrustedReason(repo)), new RegExp(ref.replaceAll('/', '\\/')), destination);
+      gitIn(repo, 'update-ref', '-d', ref);
+    }
     gitIn(repo, 'remote', 'remove', 'fork');
     // origin に取り込まれた後は信用する
     gitIn(repo, 'update-ref', 'refs/remotes/origin/main', forked);
