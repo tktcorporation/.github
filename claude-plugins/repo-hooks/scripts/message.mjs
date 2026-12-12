@@ -7,10 +7,11 @@ const MAX_VALUE_LENGTH = 120;
 /**
  * 文の見え方や区切りを崩す文字。制御文字（Cc）、見えない書式文字（Cf: 双方向の制御・ゼロ幅・タグ文字など）、
  * 私用領域（Co）、行と段落の区切り（Zl・Zp）、対にならないサロゲート（Cs）、表示されない文字（異体字セレクタ・ハングルの
- * フィラーなど Default_Ignorable_Code_Point）、コードの区切りになるバッククォート。
+ * フィラーなど Default_Ignorable_Code_Point）、引用が閉じたように見せる引用符（Pi・Pf・全角の "）、半角の空白以外の空白に見える
+ * 文字、コードの区切りになるバッククォート。
  * 引用（quote）と cd の例（cdCommand）が同じ集合を使う。
  */
-const UNSAFE = /[`\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+const UNSAFE = /[`\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Pi}\p{Pf}\uff02\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2800]/gu;
 
 /** 1 文字を \uXXXX で書く。BMP の外の文字はサロゲートの対で書く。 */
 const escapeChar = (char) =>

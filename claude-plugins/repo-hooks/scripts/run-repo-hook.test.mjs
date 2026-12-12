@@ -413,6 +413,18 @@ describe('untrustedReason', () => {
     assert.equal(fetched.split(forked.slice(0, 12)).length - 1, 1);
     assert.doesNotMatch(fetched, new RegExp(unrelated.slice(0, 12)));
   });
+  test('origin のタグを写す refspec と、FETCH_HEAD の origin のタグの行は信用する', () => {
+    const { repo } = workspace();
+    const base = commit(repo, 'base');
+    gitIn(repo, 'update-ref', 'refs/remotes/origin/main', base);
+    gitIn(repo, 'config', '--add', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+    gitIn(repo, 'config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*');
+    const local = commit(repo, 'local work');
+    gitIn(repo, 'tag', 'v2', local);
+    assert.equal(str(untrustedReason(repo)), null);
+    writeFileSync(join(repo, '.git', 'FETCH_HEAD'), `${local}\t\ttag 'v2' of https://github.com/tktcorporation/sample\n`);
+    assert.equal(str(untrustedReason(repo)), null);
+  });
   test('origin と同じリポジトリを指す別名のリモートと、FETCH_HEAD の origin のブランチは信用する', () => {
     const { repo } = workspace();
     const base = commit(repo, 'base');
@@ -605,6 +617,19 @@ describe('decide', () => {
     assert.equal(skipped.block, true);
     assert.match(str(skipped.skip), /git could not read the repository/);
     assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: '', command: 'gate', env }).nothing);
+  });
+  test('cwd のリポジトリを git が読めなければ、別のリポジトリのファイルを渡しても onFailure:block の hook は失敗として返す', () => {
+    const hooks = { PreToolUse: [{ matcher: 'Write', ...command('gate', { onFailure: 'block' }) }] };
+    const { home, repo } = workspace({ hooks });
+    const { repo: other } = workspace({ hooks, home, name: 'other', remote: 'https://github.com/tktcorporation/other' });
+    writeFileSync(join(repo, '.git', 'config'), '[broken\n');
+    const input = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: repo, tool_input: { file_path: join(other, 'x') } };
+    const skipped = decide({ input, matcher: 'Write', onFailure: 'block', command: 'gate', env });
+    assert.equal(skipped.block, true);
+    assert.match(str(skipped.skip), /git could not read the repository/);
+    // .git の中のパスは、git が読めるので読めないものとして扱わない
+    const inside = { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: home, tool_input: { file_path: join(other, '.git', 'config') } };
+    assert.ok(decide({ input: inside, matcher: 'Write', onFailure: 'block', command: 'gate', env }).nothing);
   });
   test('設定の無いサブモジュールの中では、止める hook はサブモジュールと設定を持つ親の両方の信頼を確かめる', () => {
     const { home, repo } = workspace({ hooks: { Stop: [command('gate', { onFailure: 'block' })] } });

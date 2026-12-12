@@ -110,6 +110,8 @@ describe('message.mjs', () => {
     assert.equal(String(say`${'a\ufe0fb\u{e0100}c\u3164d'}`), '"a\\ufe0fb\\udb40\\udd00c\\u3164d"');
     assert.equal(String(say`${'\u0338x\u0301'}`), '"\\u0338x\u0301"');
     assert.equal(cdCommand('/w/a\u3164b'), null);
+    // 引用が閉じたように見せる引用符と、半角の空白以外の空白に見える文字も逃がす
+    assert.equal(String(say`${'a\u201db\uff02c\u3000d\u2800e f'}`), '"a\\u201db\\uff02c\\u3000d\\u2800e f"');
     // 表示される文字はそのまま
     assert.equal(String(say`${'日本語 é 😀'}`), '"日本語 é 😀"');
   });

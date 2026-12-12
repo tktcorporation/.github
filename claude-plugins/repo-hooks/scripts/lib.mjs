@@ -103,7 +103,10 @@ export function unreadableRepoPaths(input) {
   const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
   return [input?.cwd, toolInput.file_path, toolInput.notebook_path, toolInput.path].filter((path) => {
     if (typeof path !== 'string' || !isAbsolute(path)) return false;
-    let current = existingDirectory(path);
+    const dir = existingDirectory(path);
+    // .git の中やベアリポジトリは、作業ツリーが無いので最上位を答えないが、git は読めている。
+    if (!dir || git(dir, ['rev-parse', '--git-dir']) !== null) return false;
+    let current = dir;
     while (current) {
       if (existsSync(join(current, '.git'))) return toplevelOf(path) === null;
       const parent = dirname(current);
@@ -378,7 +381,11 @@ function untrustedReasonOrThrow(root) {
       .split('\n')
       .map((spec) => /^\+?([^:]*):(refs\/[^:]+)$/.exec(spec.trim()))
       .filter(Boolean)
-      .map(([, source, destination]) => ({ pattern: refPattern(destination), trusted: names.includes(name) && source.startsWith('refs/heads/') })),
+      .map(([, source, destination]) => ({
+        pattern: refPattern(destination),
+        // origin のブランチとタグ（FETCH_HEAD の origin のタグの行と同じ扱い）。
+        trusted: names.includes(name) && (source.startsWith('refs/heads/') || source.startsWith('refs/tags/')),
+      })),
   );
   // refs/remotes と refs/pull に加えて、信頼できない写し方が写す先の ref は名前空間によらず見る（+refs/heads/*:refs/fork/* など）。
   const untrustedMappings = mappings.filter((mapping) => !mapping.trusted);

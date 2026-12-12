@@ -51,16 +51,17 @@ Claude Code はセッションを始めたディレクトリの設定だけを�
   - origin のブランチとは、origin と同じ GitHub リポジトリを指すリモートの名前の下の `refs/remotes/<リモート>/*` と、`FETCH_HEAD` のうち
     そのリポジトリのブランチ・タグの行。それ以外の `refs/remotes/*`・`refs/pull/*`、`refs/heads/` 以外から写した ref、origin と別のリポジトリを指すリモートの
     fetch の refspec が写す先の ref（`refs/fork/*` など名前空間によらない）、`refs/pull/*` や別のリポジトリを追うブランチ（今いるブランチに限らない）に載るコミットは
-    信頼しない。途中のマージ・cherry-pick・revert・rebase が取り込むコミット（`MERGE_HEAD` など）も HEAD のものとして確かめる。
+    信頼しない。途中のマージ・cherry-pick・revert・rebase が取り込もうとしているコミット（`MERGE_HEAD` など）も HEAD のものとして確かめる。
     手元で作って未 push のコミットは動かす。
-- セッションをそのリポジトリ（かその worktree の本体）で始め、Claude Code 自身が hooks を読んでいるときは何もしない。
+- セッションを同じリポジトリのどの worktree で始めても、Claude Code 自身が hooks を読んでいるときは何もしない。
 
 ### 動かせなかったとき
 
-git がリポジトリを読めない（git が無い、`safe.directory` で拒まれるなど）、対象のリポジトリは決まったが設定を読めない、ファイルのパスがその hook を持つリポジトリ 2 つにまたがる、信頼しないコミットがある、のどれかで動かせなかったときは、
+対象のリポジトリは決まったが設定を読めない、ファイルのパスがその hook を持つリポジトリ 2 つにまたがる、信頼しないコミットがある、のどれかで動かせなかったときは、
 配布元の hook が `onFailure: "block"` なら失敗（exit 1）として返す。止めるかどうかは、Claude Code がその hook の `onFailure` に従って
 イベントごとに決める（`Stop` や `async` の hook では止めない）。信頼しないコミットの設定はその hook を消したり条件を変えたりできるので、
-`onFailure: "block"` の hook は、リポジトリの設定がその hook を持つかを読む前に信頼を確かめる。ほかの hook では `systemMessage` で知らせるだけで、ツールの呼び出しは止めない（同じ理由の知らせは同じセッションで 1 回だけ）。
+`onFailure: "block"` の hook は、リポジトリの設定がその hook を持つかを読む前に信頼を確かめ、git がリポジトリを読めない
+（git が無い、`safe.directory` で拒まれるなど）ときも失敗として返す。ほかの hook では `systemMessage` で知らせるだけで、ツールの呼び出しは止めない（同じ理由の知らせは同じセッションで 1 回だけ）。
 
 ## 限界
 
@@ -73,8 +74,12 @@ git がリポジトリを読めない（git が無い、`safe.directory` で拒�
     プラグインの中にあるため、どの書き方でもリポジトリのファイルに当たる保証が無い。パスの判定は command の中で行う。
 - 取り込んだコミットの見分けは手元の git の記録による。取り込んだ後に `FETCH_HEAD` が上書きされた、パッチを当てた、作業ツリーに
   直接書いた、`git cherry-pick -n`・`git merge --squash` で HEAD を変えずに取り込んだ、`git checkout --orphan` で
-  コミットの無いブランチへ移った、手で `git fetch origin pull/<n>/head:refs/remotes/origin/<名前>` のように origin の名前の下へ取り込んだ、
+  コミットの無いブランチへ移った、cherry-pick・rebase・`git am` を終えてコミットを作り直した（見分けるのは途中の状態だけ）、
+  追跡の設定の無いブランチやタグへ取り込んだ（`git fetch <URL> pr:pr`、`gh pr checkout` が作るブランチを元にしたブランチなど）、
+  手で `git fetch origin pull/<n>/head:refs/remotes/origin/<名前>` のように origin の名前の下へ取り込んだ、
   などの場合は見分けられない。git が取り込み元を残さない操作や状態はほかにもあり、この検査はそれらを網羅しない補助である。
+- `onFailure: "block"` でない hook は、設定がその hook を持つかを読んでから信頼を確かめる（hook のたびに git を読まないため）。
+  信頼しないコミットが hook や設定を消すと、その hook は信頼しないことの知らせも出さずに何もしない。git がリポジトリを読めないときも何もしない。
   hook は作業ツリーの lint・テスト・設定を動かすので、hook の設定やスクリプトだけをデフォルトブランチから読んでも、フォークのコードは
   止められない（GitHub Actions の `pull_request_target` で PR のコードを動かすのと同じ形）。hooks は検査の早期の知らせで、
   守るべき規則の最終的な強制は git の pre-push と CI の必須チェックで行う。
