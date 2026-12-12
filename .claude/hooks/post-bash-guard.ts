@@ -12,14 +12,10 @@ try {
 }
 const notes = await projectPostNotes('post-bash', text);
 const found = await strayWorktrees(input).catch(() => null);
-if (found !== null) {
-  // PostToolUse の exit 2 は stderr をエージェントに見せる（コマンドはもう実行済み）。プロジェクトのフックの知らせも一緒に出す
-  console.error([strayWorktreeMessage(found), ...notes].join('\n\n'));
-  process.exit(2);
-}
+// 外の worktree は decision:block の reason でエージェントに知らせる（コマンドはもう実行済み）。exit 2 で stderr にまとめると
+// プロジェクトのフックの知らせが additionalContext から外れるので、両方を JSON で返す
+const output: Record<string, unknown> = {};
+if (found !== null) Object.assign(output, { decision: 'block', reason: strayWorktreeMessage(found) });
 if (notes.length > 0)
-  console.log(
-    JSON.stringify({
-      hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n\n') },
-    }),
-  );
+  output.hookSpecificOutput = { hookEventName: 'PostToolUse', additionalContext: notes.join('\n\n') };
+if (Object.keys(output).length > 0) console.log(JSON.stringify(output));

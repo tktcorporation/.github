@@ -34,7 +34,7 @@ import { dirtyFiles } from './foreign-changes.ts';
 import { isRecord, ownershipFingerprint, projectDirectory, readEditedFiles } from './hook-utils.ts';
 import { prCreateInvocation } from './pr-create-command.ts';
 import { bashPrCreateDenyReason } from './pr-review-gate.ts';
-import { isPlacedWorktree, listWorktrees, recordWorktreeBaseline } from './worktree-placement.ts';
+import { isPlacedWorktree, listWorktrees, recordWorktreeSnapshot } from './worktree-placement.ts';
 
 const text = await Bun.stdin.text();
 let input: { session_id?: string; cwd?: string; tool_input?: { command?: string } };
@@ -44,8 +44,8 @@ try {
   process.exit(0);
 }
 const command = input?.tool_input?.command ?? '';
-// worktree の置き場所は実行後に git の状態で確かめる（post-bash-guard）。その比較の基準をセッションの最初に記録する
-await recordWorktreeBaseline(input).catch(() => undefined);
+// worktree の置き場所は実行後に git の状態で確かめる（post-bash-guard）。比べるため、このコマンドの直前の一覧を記録する
+await recordWorktreeSnapshot(input).catch(() => undefined);
 // 関数宣言にしているのは、never を返すことを呼び出し側の型の絞り込みに効かせるため
 function block(message: string): never {
   console.error(`BLOCKED: ${message}`);

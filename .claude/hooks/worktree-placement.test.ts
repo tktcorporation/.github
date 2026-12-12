@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { $ } from 'bun';
-import { isPlacedWorktree, parseWorktreeList, recordWorktreeBaseline, strayWorktrees } from './worktree-placement.ts';
+import { isPlacedWorktree, parseWorktreeList, recordWorktreeSnapshot, strayWorktrees } from './worktree-placement.ts';
 
 let root: string;
 let repo: string;
 const savedProjectDir = process.env.CLAUDE_PROJECT_DIR;
-const input = (cwd = repo) => ({ session_id: 's1', cwd });
+const input = (cwd = repo) => ({ session_id: 's1', tool_use_id: 't1', cwd });
 
 beforeEach(async () => {
   delete process.env.CLAUDE_PROJECT_DIR;
@@ -23,28 +23,23 @@ afterEach(() => {
 });
 
 describe('strayWorktrees', () => {
-  test('基準より後に .claude/worktrees の外へ作った worktree を一度だけ返す', async () => {
-    await recordWorktreeBaseline(input());
+  test('このコマンドの間に .claude/worktrees の外へ作った worktree を返し、記録は一度で消える', async () => {
+    await recordWorktreeSnapshot(input());
     await $`git -C ${repo} worktree add -q ${join(root, 'outside')}`.quiet();
     const found = await strayWorktrees(input());
     expect(found?.stray.map((path) => path.endsWith('/outside'))).toEqual([true]);
     expect(await strayWorktrees(input())).toBeNull();
   });
 
-  test('消して同じ場所に作り直したものは、基準にあったものでも知らせ済みでも返す', async () => {
+  test('コマンドより前からある worktree（合間に人や別の道具が作ったもの）は返さない', async () => {
     await $`git -C ${repo} worktree add -q ${join(root, 'human')}`.quiet();
-    await recordWorktreeBaseline(input());
-    await $`git -C ${repo} worktree add -q ${join(root, 'out')}`.quiet();
-    expect((await strayWorktrees(input()))?.stray.length).toBe(1);
-    await $`git -C ${repo} worktree remove ${join(root, 'out')} && git -C ${repo} worktree remove ${join(root, 'human')}`.quiet();
+    await recordWorktreeSnapshot(input());
     expect(await strayWorktrees(input())).toBeNull();
-    await $`git -C ${repo} worktree add -q -b again ${join(root, 'out')} && git -C ${repo} worktree add -q -b h ${join(root, 'human')}`.quiet();
-    expect((await strayWorktrees(input()))?.stray.length).toBe(2);
   });
 
-  test('.claude/worktrees/<name> に作ったものは返さない', async () => {
-    await recordWorktreeBaseline(input());
-    await $`git -C ${repo} worktree add -q -b t .claude/worktrees/t`.quiet();
+  test('.claude/worktrees/<name> や feat/x のような深さに作ったものは返さない', async () => {
+    await recordWorktreeSnapshot(input());
+    await $`git -C ${repo} worktree add -q -b t .claude/worktrees/t && git -C ${repo} worktree add -q -b feat/x .claude/worktrees/feat/x`.quiet();
     expect(await strayWorktrees(input())).toBeNull();
   });
 
@@ -52,66 +47,43 @@ describe('strayWorktrees', () => {
     mkdirSync(join(repo, '.claude'));
     mkdirSync(join(root, 'store'));
     symlinkSync(join(root, 'store'), join(repo, '.claude', 'worktrees'));
-    await recordWorktreeBaseline(input());
+    await recordWorktreeSnapshot(input());
     await $`git -C ${repo} worktree add -q -b t .claude/worktrees/t`.quiet();
     expect(await strayWorktrees(input())).toBeNull();
   });
 
-  test('入れ子に作ったものは返す', async () => {
-    await recordWorktreeBaseline(input());
+  test('別の worktree の中に入れ子で作ったものは返す', async () => {
     await $`git -C ${repo} worktree add -q -b a .claude/worktrees/a`.quiet();
+    const inner = input(join(repo, '.claude/worktrees/a'));
+    await recordWorktreeSnapshot(inner);
     await $`git -C ${join(repo, '.claude/worktrees/a')} worktree add -q -b n .claude/worktrees/n`.quiet();
-    const found = await strayWorktrees(input(join(repo, '.claude/worktrees/a')));
-    expect(found?.stray.length).toBe(1);
+    expect((await strayWorktrees(inner))?.stray.length).toBe(1);
   });
 
-  test('.claude/worktrees/feat/x のような深さに作ったものは返さない', async () => {
-    await recordWorktreeBaseline(input());
-    await $`git -C ${repo} worktree add -q -b feat/x .claude/worktrees/feat/x`.quiet();
-    expect(await strayWorktrees(input())).toBeNull();
-  });
-
-  test('worktree を含まないコマンドの後に増えたもの（人の道具が作ったもの）は返さず、以後も返さない', async () => {
-    await recordWorktreeBaseline(input());
+  test('worktree を含まないコマンドの後は返さない（長いコマンドの間に人の道具が作ったもの）', async () => {
+    const run = { ...input(), tool_input: { command: 'bun test' } };
+    await recordWorktreeSnapshot(run);
     await $`git -C ${repo} worktree add -q ${join(root, 'herdr')}`.quiet();
-    expect(await strayWorktrees({ ...input(), tool_input: { command: 'bun test' } })).toBeNull();
-    expect(await strayWorktrees({ ...input(), tool_input: { command: 'git worktree list' } })).toBeNull();
+    expect(await strayWorktrees(run)).toBeNull();
+    const add = { ...input(), tool_use_id: 't2', tool_input: { command: `git worktree add ${join(root, 'mine')}` } };
+    await recordWorktreeSnapshot(add);
     await $`git -C ${repo} worktree add -q ${join(root, 'mine')}`.quiet();
-    const found = await strayWorktrees({ ...input(), tool_input: { command: `git worktree add ${join(root, 'mine')}` } });
-    expect(found?.stray.map((path) => path.endsWith('/mine'))).toEqual([true]);
+    expect((await strayWorktrees(add))?.stray.map((path) => path.endsWith('/mine'))).toEqual([true]);
   });
 
-  test('同時に走っても同じ worktree は一度だけ返す', async () => {
-    await recordWorktreeBaseline(input());
-    await $`git -C ${repo} worktree add -q ${join(root, 'outside')}`.quiet();
-    const results = await Promise.all([strayWorktrees(input()), strayWorktrees(input()), strayWorktrees(input())]);
-    expect(results.filter((result) => result !== null).length).toBe(1);
-  });
-
-  test('基準を取る前からある worktree は返さない', async () => {
-    await $`git -C ${repo} worktree add -q ${join(root, 'human')}`.quiet();
-    await recordWorktreeBaseline(input());
-    expect(await strayWorktrees(input())).toBeNull();
-  });
-
-  test('Bash の後では基準を作らない（そのコマンドが作ったものを基準に入れない）', async () => {
+  test('直前の記録が無ければ返さない（tool_use_id の無いエージェントや、記録の前に作ったもの）', async () => {
     await $`git -C ${repo} worktree add -q ${join(root, 'early')}`.quiet();
     expect(await strayWorktrees(input())).toBeNull();
-    await recordWorktreeBaseline(input());
-    expect(await strayWorktrees(input())).toBeNull();
+    await recordWorktreeSnapshot({ cwd: repo });
+    await $`git -C ${repo} worktree add -q ${join(root, 'later')}`.quiet();
+    expect(await strayWorktrees({ cwd: repo })).toBeNull();
   });
 
   test('CLAUDE_PROJECT_DIR があれば cwd が git の外でもそのリポジトリを見る', async () => {
     process.env.CLAUDE_PROJECT_DIR = repo;
-    await recordWorktreeBaseline(input(root));
+    await recordWorktreeSnapshot(input(root));
     await $`git -C ${repo} worktree add -q ${join(root, 'outside')}`.quiet();
     expect((await strayWorktrees(input(root)))?.stray.length).toBe(1);
-  });
-
-  test('セッション ID が無ければ何もしない', async () => {
-    await recordWorktreeBaseline({ cwd: repo });
-    await $`git -C ${repo} worktree add -q ${join(root, 'outside')}`.quiet();
-    expect(await strayWorktrees({ cwd: repo })).toBeNull();
   });
 });
 
