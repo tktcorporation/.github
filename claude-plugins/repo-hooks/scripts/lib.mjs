@@ -285,6 +285,12 @@ function originRemotes(root) {
  * 写す先の ref で、GitHub ではリポジトリへ書き込める人しか置けない。refspec が refs/pull/ などから写す先の ref は
  * フォークのコミットを含むので信頼しない。セッションの中で作って未 push のコミットはどこからも取り込んでいないので、動かす。
  */
+/** 知らせに載せる、ほかの人が名付けうる文字列（ブランチ名・リモート）。記号と長さを絞る。 */
+function shown(text) {
+  const plain = String(text).replace(/[^\w./:@-]/g, '?');
+  return plain.length > 80 ? `${plain.slice(0, 80)}…` : plain;
+}
+
 export function untrustedReason(root) {
   const head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']);
   if (!head) return null;
@@ -292,11 +298,11 @@ export function untrustedReason(root) {
   const branch = git(root, ['symbolic-ref', '-q', '--short', 'HEAD']);
   if (branch) {
     const merge = git(root, ['config', '--get', `branch.${branch}.merge`]);
-    if (merge?.startsWith('refs/pull/')) return `the branch ${branch} tracks ${merge}`;
+    if (merge?.startsWith('refs/pull/')) return `the branch ${shown(branch)} tracks ${shown(merge)}`;
     const remote = git(root, ['config', '--get', `branch.${branch}.remote`]);
     // 追う先は、リモートの名前か URL（gh が対応するリモートを見つけられないと URL を書く）。
     const sameRepo = remote === '.' || names.includes(remote) || (originRepo && repoOfRemote(remote) === originRepo);
-    if (remote && !sameRepo) return `the branch ${branch} tracks ${remote}, which is not origin`;
+    if (remote && !sameRepo) return `the branch ${shown(branch)} tracks ${shown(remote)}, which is not origin`;
   }
   // 各リモートの fetch の refspec を、写す先の ref の型と、信頼できる写し方か（origin のリポジトリの refs/heads/ から）に分ける。
   const remotes = (git(root, ['remote']) ?? '').split('\n').filter(Boolean);
@@ -339,7 +345,7 @@ export function untrustedReason(root) {
   if (outsideList === null) return 'git could not list the fetched commits';
   const fromOutside = outsideList.split('\n').filter(Boolean);
   if (!fromOutside.some((commit) => unpushed.has(commit))) return null;
-  const named = outside.slice(0, 3).map((ref) => (ref.startsWith('refs/') ? ref : `${ref.slice(0, 12)} (FETCH_HEAD)`));
+  const named = outside.slice(0, 3).map((ref) => (ref.startsWith('refs/') ? shown(ref) : `${ref.slice(0, 12)} (FETCH_HEAD)`));
   return `HEAD has commits that are not on origin's branches and were fetched from elsewhere (one of ${named.join(', ')}${outside.length > 3 ? ', …' : ''})`;
 }
 
@@ -358,17 +364,25 @@ export function firstTimeInSession(text, input, env) {
   const dir = join(notices, session);
   const marker = join(dir, createHash('sha256').update(text).digest('hex'));
   try {
-    if (existsSync(marker)) return false;
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-      for (const entry of readdirSync(notices)) {
+    mkdirSync(dir, { recursive: true });
+    // 同じツールの呼び出しの hook は並んで動くので、作るのと確かめるのを 1 回の操作にする。
+    writeFileSync(marker, '', { flag: 'wx' });
+  } catch (error) {
+    if (error?.code === 'EEXIST') return false;
+    // 記録できなければ毎回出す
+    return true;
+  }
+  try {
+    for (const entry of readdirSync(notices)) {
+      try {
         const old = join(notices, entry);
         if (Date.now() - statSync(old).mtimeMs > NOTICE_TTL_MS) rmSync(old, { recursive: true, force: true });
+      } catch {
+        // ほかのプロセスが先に消した
       }
     }
-    writeFileSync(marker, '');
   } catch {
-    // 記録できなければ毎回出す
+    // 片付けられなくても知らせは変えない
   }
   return true;
 }

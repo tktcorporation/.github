@@ -118,7 +118,7 @@ describe('outside-repo-notice', () => {
     addRepo(home, 'foreign', 'https://github.com/someone-else/foreign');
     assert.deepEqual(governedChildren(home), [repo]);
     const bash = (cwd, cmd) => noticeFor({ tool_name: 'Bash', cwd, tool_input: { command: cmd } }, {});
-    assert.ok(bash(home, 'git push').includes(`\`cd ${JSON.stringify(repo)}\``));
+    assert.ok(bash(home, 'git push').includes(`\`cd '${repo}'\``));
     for (const cmd of [`cd ${repo} && gh pr create`, '/usr/bin/git push', 'bash -c "git push"', 'git;ls', '"git" push', '(gh pr list)']) {
       assert.match(bash(home, cmd) ?? '', /ran without the repository hooks/, cmd);
     }
@@ -134,7 +134,16 @@ describe('outside-repo-notice', () => {
     const { home, repo } = workspace({ name: 'a repo' });
     const other = addRepo(home, 'other');
     const text = noticeFor({ tool_name: 'Bash', cwd: home, tool_input: { command: 'git push' } }, {});
-    assert.ok(text.includes(`\`cd ${JSON.stringify(repo)}\` or \`cd ${JSON.stringify(other)}\``), text);
+    assert.ok(text.includes(`\`cd '${repo}'\` or \`cd '${other}'\``), text);
+  });
+  test('cd の例は sh で 1 語になるように引用し、cwd と名前は 1 行に収める', () => {
+    const { home } = workspace({ name: "a$b'c" });
+    const text = noticeFor({ tool_name: 'Bash', cwd: home, tool_input: { command: 'git push' } }, {});
+    const quoted = `'${join(home, "a$b'\\''c")}'`;
+    assert.ok(text.includes(`\`cd ${quoted}\``), text);
+    assert.equal(execFileSync('sh', ['-c', `printf %s ${quoted}`], { encoding: 'utf8' }), join(home, "a$b'c"));
+    assert.ok(text.includes(JSON.stringify("a$b'c")), text);
+    assert.ok(!text.includes('\n'), text);
   });
   test('存在しない cwd・相対パスの cwd では候補を出さない', () => {
     assert.deepEqual(governedChildren('/nonexistent/place'), []);
@@ -375,6 +384,24 @@ describe('declaresHandler（条件と止め方）', () => {
   });
 });
 
+describe('firstTimeInSession', () => {
+  test('同じ呼び出しの hook が並んで動いても、知らせるのは 1 つだけ', async () => {
+    const data = mkdtempSync(join(tmpdir(), 'repo-hooks-data-'));
+    temps.push(data);
+    const lib = join(scripts, 'lib.mjs');
+    const code = `import(${JSON.stringify(lib)}).then((m) => process.stdout.write(String(m.firstTimeInSession('t', { session_id: 's' }, { CLAUDE_PLUGIN_DATA: ${JSON.stringify(data)} }))))`;
+    const once = () => new Promise((done) => {
+      const child = spawn('node', ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+      let out = '';
+      child.stdout.on('data', (chunk) => (out += chunk));
+      child.on('exit', () => done(out));
+    });
+    const results = await Promise.all(Array.from({ length: 8 }, once));
+    assert.equal(results.filter((r) => r === 'true').length, 1, results.join(','));
+    assert.equal(results.filter((r) => r === 'false').length, 7, results.join(','));
+  });
+});
+
 describe('decide', () => {
   const env = { CLAUDE_PROJECT_DIR: '/nonexistent' };
   const stopInput = (cwd) => ({ hook_event_name: 'Stop', cwd });
@@ -428,6 +455,11 @@ describe('decide', () => {
     const skipped = decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'x', env });
     assert.equal(skipped.block, true);
     assert.match(skipped.skip, /could not read/);
+  });
+  test('Claude Code が自分で hooks を動かしているリポジトリなら、設定を読めなくても何もしない', () => {
+    const { repo } = workspace();
+    writeFileSync(join(repo, '.claude', 'settings.json'), '{ broken');
+    assert.ok(decide({ input: stopInput(repo), matcher: '', onFailure: 'block', command: 'x', env: { CLAUDE_PROJECT_DIR: repo } }).nothing);
   });
 });
 
@@ -484,15 +516,15 @@ describe('run-repo-hook（CLI として子プロセスを実際に走らせる�
     assert.match(result.stderr, /could not read the hook input/);
   });
   test('子が終われば、後ろに残ったプロセスがあってもすぐ終わる', async () => {
-    // 孫プロセスが stdout を握ったまま残る。ラッパーが stdout の close を待つ作りだと 3 秒かかる。
-    const cmd = 'sleep 3 & echo ready';
+    // 孫プロセスが stdout を握ったまま残る。ラッパーが stdout の close を待つ作りだと 10 秒かかる。
+    const cmd = 'sleep 10 & echo ready';
     const { home } = workspace({ hooks: { Stop: [command(cmd)] } });
     const child = spawn('node', [script, '', '', '', cmd], { env: { ...process.env, CLAUDE_PROJECT_DIR: home }, stdio: ['pipe', 'pipe', 'ignore'] });
     child.stdout.resume();
     child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: home }));
     const started = Date.now();
     assert.equal(await new Promise((r) => child.on('exit', r)), 0);
-    assert.ok(Date.now() - started < 2500, `took ${Date.now() - started} ms`);
+    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
   });
   test('SIGTERM で止められたら、子のプロセスグループも止める', async () => {
     const cmd = 'sleep 30 & echo $! > child.pid; wait';
@@ -556,6 +588,11 @@ describe('generate-hooks', () => {
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'http', url: 'https://example.com' }] }] }), /only command hooks/);
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'x', args: ['y'] }] }] }), /unsupported keys args/);
     assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'node ${CLAUDE_PROJECT_DIR}/x.js' }] }] }), /without braces/);
+    assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [{ type: 'command', command: 'echo ${HOME}' }] }] }), /without braces/);
+    assert.throws(() => buildPluginHooks({ PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'x', if: 'Bash(${X})' }] }] }), /without braces/);
+    assert.throws(() => buildPluginHooks({ Stop: [null] }), /hooks\.Stop\[0\] must be an object/);
+    assert.throws(() => buildPluginHooks({ Stop: [{ hooks: 'x' }] }), /hooks\.Stop\[0\]\.hooks must be an array/);
+    assert.throws(() => buildPluginHooks({ Stop: [{ hooks: [null] }] }), /hooks\.Stop\[0\]\.hooks\[0\] must be an object/);
     const withIf = (rule) => buildPluginHooks({ PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'x', if: rule }] }] });
     assert.throws(() => withIf('Edit(src/**)'), /file-tool path condition/);
     for (const rule of ['Edit(/src/**)', 'Edit(*.ts)', 'Edit(**/src/**)', 'Edit(//abs/**)', 'Read(~/x/**)']) assert.throws(() => withIf(rule), /file-tool path condition/, rule);

@@ -29,18 +29,18 @@ import { declaresHandler, firstTimeInSession, isInside, nativeHooksActive, owner
 export function decide({ input, matcher, onFailure, condition = '', command, env = process.env }) {
   const event = input?.hook_event_name;
   const errors = [];
-  const roots = resolveRepoRoots(input, ownersFrom(env)).filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
+  // Claude Code 自身が動かしているリポジトリは、設定を読めなくても触らない。
+  const live = resolveRepoRoots(input, ownersFrom(env)).filter((root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env));
+  const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
   const block = onFailure === 'block';
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
   if (errors.length > 0) return { skip: errors.join('; '), block };
-  if (roots.length === 0) return { nothing: 'no repository declares this hook' };
-  const live = roots.filter((root) => !nativeHooksActive(root, env.CLAUDE_PROJECT_DIR, env));
-  if (live.length === 0) return { nothing: 'Claude Code runs this repository hook itself' };
-  if (live.length > 1) {
-    const names = live.map((root) => basename(root)).join(', ');
+  if (roots.length === 0) return { nothing: live.length === 0 ? 'no repository to run this hook in' : 'no repository declares this hook' };
+  if (roots.length > 1) {
+    const names = roots.map((root) => basename(root)).join(', ');
     return { skip: `could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
   }
-  const [root] = live;
+  const [root] = roots;
   const reason = untrustedReason(root);
   if (reason) return { skip: `${basename(root)}: ${reason}`, block };
   const cwd = typeof input?.cwd === 'string' && isInside(input.cwd, root) ? input.cwd : root;

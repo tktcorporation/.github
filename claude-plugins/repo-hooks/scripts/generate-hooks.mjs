@@ -35,6 +35,8 @@ export function buildPluginHooks(settingsHooks) {
     if (!Array.isArray(groups)) throw new Error(`hooks.${event} must be an array`);
     hooks[event] = groups.map((group, index) => {
       const where = `hooks.${event}[${index}]`;
+      if (!group || typeof group !== 'object' || Array.isArray(group)) throw new Error(`${where} must be an object`);
+      if (!Array.isArray(group.hooks)) throw new Error(`${where}.hooks must be an array`);
       const unknownGroupKeys = Object.keys(group).filter((key) => !['matcher', 'hooks'].includes(key));
       if (unknownGroupKeys.length > 0) throw new Error(`${where}: unsupported keys ${unknownGroupKeys.join(', ')}`);
       const matcher = group.matcher ?? '';
@@ -42,12 +44,14 @@ export function buildPluginHooks(settingsHooks) {
         ...('matcher' in group ? { matcher } : {}),
         hooks: group.hooks.map((hook, hookIndex) => {
           const at = `${where}.hooks[${hookIndex}]`;
+          if (!hook || typeof hook !== 'object') throw new Error(`${at} must be an object`);
           if (hook.type !== 'command') throw new Error(`${at}: only command hooks are supported, got ${hook.type}`);
           if (typeof hook.command !== 'string' || hook.command === '') throw new Error(`${at}: command is required`);
           // 実行形式の args では Claude Code が ${CLAUDE_PROJECT_DIR} などをセッションの値へ置き換えてしまい、
           // リポジトリの中で動かすときの値と食い違う。$CLAUDE_PROJECT_DIR（波括弧なし）なら sh が展開する。
-          if (/\$\{(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA|user_config\.)/.test(hook.command)) {
-            throw new Error(`${at}: write $CLAUDE_PROJECT_DIR without braces; braced placeholders are replaced before the hook reaches the repository`);
+          // 置き換えられる名前の一覧は文書に頼れないので、波括弧の置き換えは名前によらず止める。
+          if ([hook.command, matcher, hook.if].some((value) => typeof value === 'string' && value.includes('${'))) {
+            throw new Error(`${at}: write $VARIABLE without braces; braced placeholders may be replaced before the hook reaches the repository`);
           }
           if (typeof hook.if === 'string' && !ifWorksOutsideRepo(hook.if)) {
             throw new Error(`${at}: if "${hook.if}" has a file-tool path condition, which cannot be relied on to match repository files from a plugin hook; check the path inside the command instead`);
