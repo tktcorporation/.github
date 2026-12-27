@@ -131,7 +131,14 @@ const commentSummary = freshComments
   .map((id) => {
     const row =
       commentRows?.kind === 'ok'
-        ? commentRows.value.find((item) => isRecord(item) && `comment:${item.id}` === id)
+        ? commentRows.value.find((item) => {
+            if (!isRecord(item)) return false;
+            const commentId = item.id;
+            return (
+              (typeof commentId === 'number' || typeof commentId === 'string') &&
+              `comment:${commentId}` === id
+            );
+          })
         : undefined;
     if (!isRecord(row)) return `- ${id}`;
     const path = typeof row.path === 'string' ? row.path : '?';

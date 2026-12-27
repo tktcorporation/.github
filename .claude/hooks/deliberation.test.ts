@@ -15,7 +15,7 @@ import {
 
 /** スキルに載せている記録の例。ドキュメントの例が検査に通らなくなったら、ここで気づく。 */
 const examplePath = join(import.meta.dir, '../skills/rethink-before-asking/example.json');
-const example = (await Bun.file(examplePath).json()) as Deliberation;
+const example: Deliberation = await Bun.file(examplePath).json();
 /** 例の URL は説明用ドメインなので、実在しうるドメインに差し替えた記録を基準にする。 */
 const valid: Deliberation = {
   ...example,
