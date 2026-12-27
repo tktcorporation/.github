@@ -2,14 +2,23 @@ import { describe, expect, test } from 'bun:test';
 import { joinStack } from './pr-stack.ts';
 import type { StackApi } from './pr-stack.ts';
 
+/** base は土台のブランチ。省けば main。 */
+interface FakeStack {
+  number: number;
+  open: boolean;
+  prs: number[];
+  base?: string;
+}
+
 /** open な PR（head → 番号と base）と stack だけを持つ、メモリ上の GitHub。 */
 function fakeGitHub(
   pulls: Record<string, { number: number; base: string }>,
-  stacks: { number: number; open: boolean; prs: number[] }[] = [],
+  stacks: FakeStack[] = [],
 ) {
   const writes: { path: string; body: unknown }[] = [];
-  const row = (stack: { number: number; open: boolean; prs: number[] }) => ({
+  const row = (stack: FakeStack) => ({
     number: stack.number,
+    base: { ref: stack.base ?? 'main' },
     open: stack.open,
     pull_requests: stack.prs.map((number) => ({ number })),
   });
@@ -97,6 +106,17 @@ describe('joinStack', () => {
     const loop = fakeGitHub({ a: { number: 1, base: 'b' }, b: { number: 2, base: 'a' } });
     expect(await join(loop.api, 2, 'a')).toMatchObject({ kind: 'failed' });
     expect([...broken.writes, ...loop.writes]).toEqual([]);
+  });
+
+  test('今ある stack の土台が default branch でなければ、足さずに理由を返す', async () => {
+    const pulls = { a: { number: 1, base: 'release' }, b: { number: 2, base: 'a' } };
+    const { api, writes } = fakeGitHub(pulls, [
+      { number: 90, open: true, prs: [1, 2], base: 'release' },
+    ]);
+    const expected = { kind: 'failed', reason: expect.stringContaining('土台が release') };
+    expect(await join(api, 3, 'b')).toMatchObject(expected);
+    expect(await join(api, 2, 'a')).toMatchObject(expected);
+    expect(writes).toEqual([]);
   });
 
   test('GitHub が拒否したら理由を返す', async () => {

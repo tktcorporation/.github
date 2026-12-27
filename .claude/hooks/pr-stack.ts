@@ -23,6 +23,8 @@ export type StackResult =
 
 interface OpenStack {
   number: number;
+  /** stack の土台のブランチ。いちばん上の PR をマージすると、ここへ全部入る。 */
+  baseRef: string;
   pullRequests: number[];
 }
 
@@ -32,10 +34,12 @@ const numberOf = (value: unknown): number | null =>
 function openStack(value: unknown): OpenStack | null {
   if (!isRecord(value) || value.open !== true || !Array.isArray(value.pull_requests)) return null;
   const number = numberOf(value);
-  return number === null
+  const baseRef = isRecord(value.base) ? value.base.ref : undefined;
+  return number === null || typeof baseRef !== 'string'
     ? null
     : {
         number,
+        baseRef,
         pullRequests: value.pull_requests.map(numberOf).filter((pr): pr is number => pr !== null),
       };
 }
@@ -43,8 +47,8 @@ function openStack(value: unknown): OpenStack | null {
 /**
  * PR を、base のブランチの PR と同じ stack に入れる。下の PR がまだ stack に入っていなければ、
  * default branch に着くまで base を辿り、並び全体で新しい stack を作る。既に入っていれば何もしない。
- * 途中で辿れなくなったら作らない。stack の土台が default branch 以外のブランチになり、いちばん上の PR を
- * マージしても default branch に入らないため。
+ * 途中で辿れないときと、今ある stack の土台が default branch でないときは、書き込まずに理由を返す。
+ * いちばん上の PR をマージしても default branch に入らないため。
  */
 export async function joinStack(
   api: StackApi,
@@ -55,9 +59,12 @@ export async function joinStack(
   const stackOf = async (number: number): Promise<OpenStack | string | null> => {
     const found = await api(`stacks?pull_request=${number}`);
     if (found.kind === 'failed') return found.reason;
-    return Array.isArray(found.value)
-      ? (found.value.map(openStack).find((stack) => stack !== null) ?? null)
+    const stack = Array.isArray(found.value)
+      ? (found.value.map(openStack).find((entry) => entry !== null) ?? null)
       : null;
+    return stack === null || stack.baseRef === defaultBranch
+      ? stack
+      : `#${number} の stack の土台が ${stack.baseRef} なので、いちばん上の PR をマージしても ${defaultBranch} には入りません。`;
   };
   const submit = async (path: string, numbers: number[]): Promise<StackResult> => {
     const saved = await api(path, { pull_requests: numbers });

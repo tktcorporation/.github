@@ -598,6 +598,7 @@ describe('積み重ねた PR の stack への登録', () => {
           ...lowerPull(repo),
           FAKE_GH_STACKED: JSON.stringify({
             number: 90,
+            base: { ref: 'main' },
             open: true,
             pull_requests: [{ number: 6 }, { number: 7 }],
           }),
@@ -634,6 +635,7 @@ describe('積み重ねた PR の stack への登録', () => {
 
   const stackedResponse = JSON.stringify({
     number: 90,
+    base: { ref: 'main' },
     open: true,
     pull_requests: [{ number: 6 }, { number: 42 }],
   });
