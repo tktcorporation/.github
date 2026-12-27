@@ -233,15 +233,6 @@ async function checkout(profile: Profile, data: DataState): Promise<Checkout> {
                   },
                 ],
               },
-              firstComment: {
-                nodes: [
-                  {
-                    author: { login: 'reviewer' },
-                    authorAssociation: 'COLLABORATOR',
-                    body: '境界の検証が抜けています',
-                  },
-                ],
-              },
             },
           ]
         : [],

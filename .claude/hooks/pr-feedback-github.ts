@@ -120,8 +120,9 @@ export function parseGitHubFeedback(
   const byOthers = (row: { user: { login: string } | null }): boolean =>
     row.user?.login.toLowerCase() !== login;
   // 誰でも書けるコメントを数えると、部外者が push を止めたりレビューを繰り返させたりできる。
-  // 立場の欄が無い応答では部外者と決められないので、数えて push を止める側に倒す。
-  const byOutsider = (row: object): boolean => 'author_association' in row && !mayActOn(row);
+  // 見分ける欄が欠けた応答では部外者と決められないので、数えて push を止める側に倒す。
+  const byOutsider = (row: { user: object | null }): boolean =>
+    'author_association' in row && (row.user === null || 'type' in row.user) && !mayActOn(row);
   const outsiders = [
     ...comments
       .filter((comment) => byOthers(comment) && byOutsider(comment))

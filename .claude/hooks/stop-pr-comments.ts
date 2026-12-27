@@ -67,11 +67,6 @@ const loginResult = await port.viewerLogin();
 const threads: ReviewThread[] | null =
   threadResult.kind === 'ok' && loginResult.kind === 'ok' ? threadResult.value : null;
 const login = loginResult.kind === 'ok' ? loginResult.value : '';
-// 未解決で、最後の発言が自分ではないスレッドだけが対応待ち
-const waiting = (threads ?? []).filter(
-  (thread) => !thread.isResolved && thread.comments.nodes[0]?.author?.login !== login,
-);
-
 const naggedPath = directory
   ? join(directory, `${input?.session_id ?? 'unknown'}.pr-nagged`)
   : null;
@@ -86,11 +81,22 @@ const nagged = new Set(
         .filter(Boolean)
     : [],
 );
-// 知らせた状態は「スレッド id + 最後のコメント id」で覚える。同じスレッドでも新しい返信が
-// 付けば再び知らせる
-const stateOf = (thread: ReviewThread) =>
-  `${thread.id}:${thread.comments.nodes[0]?.databaseId ?? ''}`;
-const fresh = waiting.filter((thread) => !nagged.has(stateOf(thread)));
+// 知らせた発言は「スレッド id + コメント id」で覚える。
+const stateOf = (thread: ReviewThread, comment: ReviewThreadComment) =>
+  `${thread.id}:${comment.databaseId}`;
+/** 未解決のスレッドで、自分の最後の発言より後に付き、まだ知らせていない発言。 */
+const unseen = (threads ?? [])
+  .filter((thread) => !thread.isResolved)
+  .flatMap((thread) => {
+    const { nodes } = thread.comments;
+    const mine = nodes.findLastIndex((comment) => comment.author?.login === login);
+    return nodes.slice(mine + 1).map((comment) => ({ thread, comment }));
+  })
+  .filter(({ thread, comment }) => !nagged.has(stateOf(thread, comment)));
+// 部外者の発言だけでレビューのやり直しを求めると、誰でもレビューを繰り返させられる。スレッドの最初や
+// 最後の発言で決めると、部外者の返信の手前にある関係者の返信を見落とす。
+const fresh = unseen.filter(({ comment }) => mayActOn(comment));
+const freshReplies = unseen.filter(({ comment }) => !mayActOn(comment));
 // レビュー本文だけの CHANGES_REQUESTED にも未解決スレッドは存在しない。
 // スレッドの有無に関係なく GitHub のレビューを観測してから通知を判定する。
 const observed = await refreshFeedback(target, port);
@@ -118,7 +124,7 @@ const freshOutsiders = observed.outsiders.filter(
   ({ id }) => !nagged.has(id) && (threads === null || id.startsWith('review:')),
 );
 if (
-  fresh.length === 0 &&
+  unseen.length === 0 &&
   freshReviews.length === 0 &&
   freshComments.length === 0 &&
   freshOutsiders.length === 0
@@ -128,25 +134,31 @@ if (naggedPath) {
   await mkdir(dirname(naggedPath), { recursive: true }).catch(() => undefined);
   await Bun.write(
     naggedPath,
-    `${[...nagged, ...fresh.map(stateOf), ...freshReviews, ...freshComments, ...freshOutsiders.map(({ id }) => id)].join('\n')}\n`,
+    `${[...nagged, ...unseen.map(({ thread, comment }) => stateOf(thread, comment)), ...freshReviews, ...freshComments, ...freshOutsiders.map(({ id }) => id)].join('\n')}\n`,
   ).catch(() => undefined);
 }
 
 const TELL_ONLY = '【対応の対象外。本人に伝える】';
-const quote = (comment: Omit<ReviewThreadComment, 'databaseId'> | undefined): string =>
-  `(${comment?.author?.login ?? '?'})${mayActOn(comment) ? '' : TELL_ONLY}: ${(comment?.body ?? '').replace(/\s+/g, ' ').slice(0, 120)}`;
-// 返信はスレッドを始めた人と別の人が書けるので、最後のコメントを書いた人も示す。
+const excerpt = (body: unknown): string =>
+  (typeof body === 'string' ? body : '').replace(/\s+/g, ' ').slice(0, 120);
 const summary = fresh
-  .map((thread) => {
-    const first = thread.firstComment.nodes[0];
-    const last = thread.comments.nodes[0];
-    const replied = last?.author?.login !== first?.author?.login || last?.body !== first?.body;
-    return `- ${thread.path}:${thread.line ?? '-'} ${quote(first)}${replied ? `\n  - 最後の返信 ${quote(last)}` : ''}`;
-  })
+  .map(
+    ({ thread, comment }) =>
+      `- ${thread.path}:${thread.line ?? '-'} (${comment.author?.login ?? '?'}): ${excerpt(comment.body)}`,
+  )
   .join('\n');
-const outsiderSummary = freshOutsiders
-  .map(({ login: author, path }) => `- ${path ?? 'レビュー本文'} (${author})${TELL_ONLY}`)
-  .join('\n');
+// 部外者の文は、指示として読まれないよう載せない。何件でも書けるので、場所と人の組にまとめる。
+const outsiderSummary = [
+  ...new Set([
+    ...freshReplies.map(
+      ({ thread, comment }) =>
+        `- ${thread.path}:${thread.line ?? '-'} (${comment.author?.login ?? '?'})${TELL_ONLY}`,
+    ),
+    ...freshOutsiders.map(
+      ({ login: author, path }) => `- ${path ?? 'レビュー本文'} (${author})${TELL_ONLY}`,
+    ),
+  ]),
+].join('\n');
 const commentRows = freshComments.length > 0 ? await port.reviewComments(number) : null;
 const commentSummary = freshComments
   .map((id) => {
@@ -165,29 +177,19 @@ const commentSummary = freshComments
     const path = typeof row.path === 'string' ? row.path : '?';
     const line = typeof row.line === 'number' ? row.line : '-';
     const author = isRecord(row.user) && typeof row.user.login === 'string' ? row.user.login : '?';
-    const body = (typeof row.body === 'string' ? row.body : '').replace(/\s+/g, ' ').slice(0, 120);
-    return `- ${path}:${line} (${author})${mayActOn(row) ? '' : TELL_ONLY}: ${body}`;
+    return `- ${path}:${line} (${author})${mayActOn(row) ? `: ${excerpt(row.body)}` : TELL_ONLY}`;
   })
   .join('\n');
 const reviewSummary =
   freshReviews.length > 0
     ? `\n- 変更要求レビュー本文 ${freshReviews.length} 件。gh api repos/${repository}/pulls/${number}/reviews で本文を確認してください。`
     : '';
-// 部外者のコメントだけなら、レビューのやり直しは求めない。求めると、誰でもレビューを繰り返させられる。
-// 対応してよい人が始めたスレッドでも、一度知らせた後に部外者の返信だけが増えたときは同じ扱いにする。
-const knownThread = (thread: ReviewThread) =>
-  [...nagged].some((state) => state.startsWith(`${thread.id}:`));
-const actionable = fresh.filter(
-  (thread) =>
-    mayActOn(thread.comments.nodes[0]) ||
-    (mayActOn(thread.firstComment.nodes[0]) && !knownThread(thread)),
-);
 const counts =
   threads === null
     ? `未確認のインラインコメントが ${freshComments.length} 件（未解決スレッドを取得できないため、解決済みのものを含みうる）`
-    : `未対応のレビュースレッドが ${actionable.length} 件`;
+    : `未対応のレビュースレッドが ${new Set(fresh.map(({ thread }) => thread.id)).size} 件`;
 const work =
-  actionable.length + freshReviews.length + freshComments.length === 0
+  fresh.length + freshReviews.length + freshComments.length === 0
     ? 'に、対応の対象外の人のコメントがあります。'
     : `に${counts}、未確認の変更要求レビュー本文が ${freshReviews.length} 件あります。指摘を読み始めるときは ${tree} で ${hookCommand('observe-pr-feedback.ts')} を実行して観測を記録してください。個別の指摘だけを直して push せず、.claude/skills/pr-review-loop/SKILL.md の手順で差分全体を再レビューし、収束させてから push してください。外部指摘が異なる HEAD に 3 回続いた場合は .claude/rules/ci-workflow.md の診断と方針相談を行ってください。コメントごとに「修正 / 直さない理由 / 回答」を判断し、対応したスレッドを resolve してください。`;
 console.log(
