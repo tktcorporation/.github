@@ -32,14 +32,13 @@ const BLOCK_COMMENT = /^[ \t]*\/\*[\s\S]*?\*\//gmu;
 /** 大文字の定数の名前。型や関数の名前は拾わない */
 const CONSTANT_NAME = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*\b/gu;
 
-/** TypeScript の定数が持つ文字列と、値の中で参照している定数。値の括弧が閉じるか、括弧の外の `;` か次の宣言までを読む */
-function readConstant(file: string, name: string): { prose: Prose[]; references: string[] } {
+/** TypeScript の定数が持つ文字列と、参照している定数の名前。値に並ぶ順に返す。値の括弧が閉じるか、括弧の外の `;` か次の宣言までを読む */
+function readConstant(file: string, name: string): (Prose | string)[] {
   // 行の番号が変わらないよう、改行は残す
   const source = file.replace(BLOCK_COMMENT, (comment) => comment.replace(/[^\n]/gu, ' '));
   const declared = new RegExp(`^(?:export )?const ${name}\\b[^=]*=`, 'mu').exec(source);
-  const prose: Prose[] = [];
-  const references: string[] = [];
-  if (!declared) return { prose, references };
+  const items: (Prose | string)[] = [];
+  if (!declared) return items;
   let depth = 0;
   TOKEN.lastIndex = declared.index + declared[0].length;
   for (let token = TOKEN.exec(source); token; token = TOKEN.exec(source)) {
@@ -50,9 +49,8 @@ function readConstant(file: string, name: string): { prose: Prose[]; references:
       : /^[\w$]/u.test(text)
         ? text
         : '';
-    references.push(...(code.match(CONSTANT_NAME) ?? []));
     if (/^["'`]/u.test(text))
-      prose.push({
+      items.push({
         line: source.slice(0, token.index).split('\n').length,
         text: text
           .slice(1, -1)
@@ -63,32 +61,40 @@ function readConstant(file: string, name: string): { prose: Prose[]; references:
       });
     else if (/^[[({]$/u.test(text)) depth += 1;
     else if (/^[\])}]$/u.test(text)) depth -= 1;
+    items.push(...(code.match(CONSTANT_NAME) ?? []));
     if (depth === 0 && /^[\])};]$/u.test(text)) break;
   }
-  return { prose, references };
+  return items;
 }
 
 /**
  * 文書の文面と、検査できていない所の名前。文面を 1 つも読めなかった定数（Markdown なら `path`）と、文面が参照して
  * いるのに `constants` に無い定数を挙げる。検査する文面が黙って減らないよう、呼び出し側は `unread` を失敗にする。
+ *
+ * 定数は、参照先の文面をその位置に展開して読む。参照を外す・並べ替えるだけの変更も、文面の違いとして現れる。
  */
 export function readProse(
   document: LegalDocument,
   source: string,
 ): { readonly prose: Prose[]; readonly unread: string[] } {
-  const listed = document.constants;
-  const parts = listed
-    ? listed.map((name) => ({ name, ...readConstant(source, name) }))
-    : [{ name: document.path, prose: markdownProse(source), references: [] }];
-  // ほかの定数を並べただけの定数は文字列を持たない。並べた先は unlisted で確かめる
-  const empty = parts
-    .filter(({ prose, references }) => prose.length === 0 && references.length === 0)
-    .map(({ name }) => name);
-  const unlisted = parts
-    .flatMap(({ references }) => references)
-    .filter((name) => !listed?.includes(name));
+  if (!document.constants) {
+    const prose = markdownProse(source);
+    return { prose, unread: prose.length === 0 ? [document.path] : [] };
+  }
+  const constants = new Map(document.constants.map((name) => [name, readConstant(source, name)]));
+  const expand = (name: string, within: readonly string[]): Prose[] =>
+    within.includes(name)
+      ? []
+      : (constants.get(name) ?? []).flatMap((item) =>
+          typeof item === 'string' ? expand(item, [...within, name]) : [item],
+        );
+  const all = [...constants];
+  const empty = all.filter(([, items]) => items.length === 0).map(([name]) => name);
+  const unlisted = all
+    .flatMap(([, items]) => items)
+    .filter((item): item is string => typeof item === 'string' && !constants.has(item));
   return {
-    prose: parts.flatMap(({ prose }) => prose),
+    prose: all.flatMap(([name]) => expand(name, [])),
     unread: [...new Set([...empty, ...unlisted])],
   };
 }
@@ -171,7 +177,7 @@ const sentences = (prose: readonly Prose[]) =>
 /** head にあって base に無い文。語を足しただけの文も、足した後の全文で返す */
 export function addedSentences(base: readonly Prose[], head: readonly Prose[]): string[] {
   const known = new Set(sentences(base));
-  return sentences(head).filter((sentence) => !known.has(sentence));
+  return [...new Set(sentences(head))].filter((sentence) => !known.has(sentence));
 }
 
 /** 比べるための文面。空白と行の折り返しだけの違いは残さない */

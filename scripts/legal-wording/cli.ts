@@ -210,7 +210,7 @@ for (const document of config.documents) {
 
 const problemText =
   problems.length > 0
-    ? `法的文書の書き方（${SKILL}）に外れています。CI でも落ちます:\n${list(problems)}\n法令やプラットフォームの求めで書く語句なら、${CONFIG_PATH} の exemptions に理由を付けて足してください`
+    ? `法的文書の書き方（${SKILL}）に外れています。CI でも落ちます:\n${list([...new Set(problems)])}\n法令やプラットフォームの求めで書く語句なら、${CONFIG_PATH} の exemptions に理由を付けて足してください`
     : undefined;
 const rest = added.length - SHOWN_SENTENCES;
 const addedText =
