@@ -43,7 +43,9 @@ const copy = (policy: string, menu = '保存') =>
 const version = (value: string) =>
   write('versions.ts', `export const V = { privacy: "${value}" };\n`);
 
-const configure = ({ constant = 'POLICY', everyChange = true } = {}) =>
+const REVISION = { path: 'versions.ts', pattern: 'privacy: "([^"]*)"' };
+/** `more` には、2 つ目の Markdown の文書のファイル名を渡す */
+const configure = ({ constant = 'POLICY', everyChange = true, more = '' } = {}) =>
   write(
     '.config/legal-wording.json',
     JSON.stringify({
@@ -53,8 +55,9 @@ const configure = ({ constant = 'POLICY', everyChange = true } = {}) =>
           name: 'ポリシー',
           path: 'copy.ts',
           constants: [constant],
-          revision: { path: 'versions.ts', pattern: 'privacy: "([^"]+)"', everyChange },
+          revision: { ...REVISION, everyChange },
         },
+        ...(more ? [{ name: '規約', path: more, revision: REVISION }] : []),
       ],
     }),
   );
@@ -120,7 +123,7 @@ describe('lint と CI', () => {
 
   test('文面の定数が無くなれば落ちる', () => {
     write('copy.ts', 'export const MENU = "保存";\n');
-    expect(check().err).toContain('文面（POLICY）を読めません');
+    expect(check().err).toContain('文面を読めません（文面の無い定数 POLICY）');
   });
 
   test('文面の定数を改名した変更でも、base の文面と比べる', () => {
@@ -175,6 +178,26 @@ describe('lint と CI', () => {
     expect(check().err).toContain('2026-01-01-v1 です');
   });
 
+  test('新しい文書では、すべての文を足した文として出す', () => {
+    configure({ more: 'terms.md' });
+    write('terms.md', '新しい規約です。\n');
+    const { code, out, err } = check();
+    expect(code).toBe(0);
+    expect(out).toContain('- 規約: 新しい規約です。');
+    expect(err).toContain('確かめていません（規約）');
+  });
+
+  test('折り返しを変えただけなら、足した文を出さない', () => {
+    configure({ more: 'terms.md' });
+    write('terms.md', 'We collect your name and email.\n');
+    commit('規約', '2026-01-02T00:00:00+09:00');
+    git('branch', '-qf', 'main');
+    write('terms.md', 'We collect your name\nand email.\n');
+    const { code, out } = check();
+    expect(code).toBe(0);
+    expect(out).not.toContain('足した文');
+  });
+
   test('比べる元の文面が無ければ、確かめていないことを伝える', () => {
     git('branch', '-qD', 'main');
     copy(PLAIN);
@@ -184,8 +207,25 @@ describe('lint と CI', () => {
     expect(err).toContain('確かめていません（ポリシー）');
   });
 
+  test('比べる元の改訂日が無ければ、確かめていないことを伝える', () => {
+    configure({ more: 'terms.md' });
+    write('terms.md', '規約です。\n');
+    git('rm', '-q', '--cached', 'versions.ts');
+    git('commit', '-qm', '改訂日の無い base');
+    git('branch', '-qf', 'main');
+    copy(PLAIN);
+    const { code, out, err } = check();
+    expect(code).toBe(0);
+    expect(out).toContain(PLAIN);
+    expect(err).toContain('確かめていません（ポリシー・規約）');
+  });
+
   test('改訂日の正本から値を読めなければ落とす', () => {
     write('versions.ts', 'export const V = {};\n');
+    expect(check().err).toContain('改訂日か版');
+    version('');
+    expect(check().err).toContain('改訂日か版');
+    rmSync(join(root, 'versions.ts'));
     expect(check().err).toContain('改訂日か版');
   });
 });
@@ -427,16 +467,20 @@ describe('エージェントのフック', () => {
     expect(hook()).toContain('「ブラウザごと」');
   });
 
-  test('文面を読めないときは、その理由を 1 度だけ伝える', () => {
-    write('copy.ts', 'export const MENU = "保存";\n');
-    expect(hook()).toContain('を読めません');
+  test('文面を読めない間は、そのファイルを編集するたびに理由を伝える', () => {
     expect(hook()).toBe('');
+    write('copy.ts', `export const POLICY = ["${BASE}", one(), two()];\n`);
+    expect(hook()).toContain('one()');
+    expect(hook()).toBe('');
+    write('copy.ts', `export const POLICY = ["${BASE}", two()];\n`);
+    expect(hook()).toContain('two()');
   });
 
-  test('並べていない定数の参照を足したときも、その場で伝える', () => {
-    expect(hook()).toBe('');
-    write('copy.ts', `const EXTRA = "追加";\nexport const POLICY = ["${BASE}", EXTRA];\n`);
-    expect(hook()).toContain('EXTRA');
+  test('文書のファイルが無い間も、ほかの文書の変更を伝える', () => {
+    configure({ more: 'terms.md' });
+    expect(hook()).toContain('terms.md（規約）が検査する中身にありません');
+    copy(DETAILED);
+    expect(hook()).toContain('「ブラウザごと」');
   });
 
   test('設定の無いリポジトリでは何もしない', () => {

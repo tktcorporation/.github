@@ -13,6 +13,7 @@
     "packages",
     "scripts/docs-lifecycle",
     "tools/agent-fleet",
-    "**/fixtures/**"
+    "**/fixtures/**",
+    "scripts/legal-wording/vendor/*.js"
   ]
 }
