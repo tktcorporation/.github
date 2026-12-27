@@ -8,6 +8,7 @@
     ".serena",
     ".ziku",
     "docs/plans",
+    "claude-plugins",
     "packages",
     "scripts/docs-lifecycle",
     "tools/agent-fleet",
