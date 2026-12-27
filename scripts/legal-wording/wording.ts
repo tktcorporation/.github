@@ -25,11 +25,17 @@ function markdownProse(source: string): Prose[] {
 
 const TOKEN =
   /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`|[\w$]+|[[\](){};]/gu;
+/** 次の宣言や文の始まり。`;` を書かないファイルで、括弧の無い値の終わりになる */
+const NEXT_STATEMENT = /^(?:export|import|const|let|var|function|class|type|interface|enum)$/u;
+/** 行の頭から始まるブロックコメント。この中の古い宣言を、今の定数と取り違えないよう除く */
+const BLOCK_COMMENT = /^[ \t]*\/\*[\s\S]*?\*\//gmu;
 /** 大文字の定数の名前。型や関数の名前は拾わない */
 const CONSTANT_NAME = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*\b/gu;
 
-/** TypeScript の定数が持つ文字列と、値の中で参照している定数。値の括弧が閉じるか、括弧の外の `;` までを読む */
-function readConstant(source: string, name: string): { prose: Prose[]; references: string[] } {
+/** TypeScript の定数が持つ文字列と、値の中で参照している定数。値の括弧が閉じるか、括弧の外の `;` か次の宣言までを読む */
+function readConstant(file: string, name: string): { prose: Prose[]; references: string[] } {
+  // 行の番号が変わらないよう、改行は残す
+  const source = file.replace(BLOCK_COMMENT, (comment) => comment.replace(/[^\n]/gu, ' '));
   const declared = new RegExp(`^(?:export )?const ${name}\\b[^=]*=`, 'mu').exec(source);
   const prose: Prose[] = [];
   const references: string[] = [];
@@ -38,6 +44,7 @@ function readConstant(source: string, name: string): { prose: Prose[]; reference
   TOKEN.lastIndex = declared.index + declared[0].length;
   for (let token = TOKEN.exec(source); token; token = TOKEN.exec(source)) {
     const [text] = token;
+    if (depth === 0 && NEXT_STATEMENT.test(text)) break;
     const code = text.startsWith('`')
       ? [...text.matchAll(/\$\{([^}]*)\}/gu)].map((inserted) => inserted[1]).join(' ')
       : /^[\w$]/u.test(text)

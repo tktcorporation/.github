@@ -62,6 +62,22 @@ describe('文面の読み取り', () => {
     ).toEqual(['CONTACT']);
     expect(readProse(markdown, '').unread).toEqual(['policy.md']);
   });
+
+  test('コメントに残した古い宣言ではなく、今の定数を読む', () => {
+    const source = '/*\nexport const POLICY = ["前の文"];\n*/\nexport const POLICY = ["今の文"];';
+    expect(readProse({ ...inCode, constants: ['POLICY'] }, source)).toEqual({
+      prose: [{ line: 4, text: '今の文' }],
+      unread: [],
+    });
+  });
+
+  test('`;` を書かないファイルでは、次の宣言の前までを読む', () => {
+    const source = 'export const POLICY = "取得します"\nexport const MENU = "保存"\n';
+    expect(readProse({ ...inCode, constants: ['POLICY'] }, source)).toEqual({
+      prose: [{ line: 1, text: '取得します' }],
+      unread: [],
+    });
+  });
 });
 
 describe('実装の細部を指す語', () => {
