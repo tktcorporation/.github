@@ -146,9 +146,9 @@ for (const document of config.documents) {
   if (before === undefined) uncompared.push(document.name);
   // 取り込み中のマージの相手。相手の側で足された文と改訂は、この変更のものに数えない
   const merging = versionAt('MERGE_HEAD', document);
-  const same = [before, merging].some(
-    (past) => past && comparable(past.prose) === comparable(head),
-  );
+  const sameText = (past: typeof before) =>
+    past !== undefined && comparable(past.prose) === comparable(head);
+  const same = sameText(before) || (sameText(merging) && merging?.revision === current);
   if (base === undefined || before === undefined || same) continue;
   const known = [...before.prose, ...(merging?.prose ?? [])];
   added.push(...addedSentences(known, head).map((sentence) => `${document.name}: ${sentence}`));
