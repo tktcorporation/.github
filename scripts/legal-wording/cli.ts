@@ -144,10 +144,13 @@ for (const document of config.documents) {
 
   const before = base === undefined ? undefined : versionAt(base, document);
   if (before === undefined) uncompared.push(document.name);
-  if (base === undefined || before === undefined || comparable(before.prose) === comparable(head))
-    continue;
-  // 取り込み中のマージでは、相手の側で足された文を、この変更で足した文に数えない
-  const known = [...before.prose, ...(versionAt('MERGE_HEAD', document)?.prose ?? [])];
+  // 取り込み中のマージの相手。相手の側で足された文と改訂は、この変更のものに数えない
+  const merging = versionAt('MERGE_HEAD', document);
+  const same = [before, merging].some(
+    (past) => past && comparable(past.prose) === comparable(head),
+  );
+  if (base === undefined || before === undefined || same) continue;
+  const known = [...before.prose, ...(merging?.prose ?? [])];
   added.push(...addedSentences(known, head).map((sentence) => `${document.name}: ${sentence}`));
   const day = changedOn(document, comparable(head), base);
   if (

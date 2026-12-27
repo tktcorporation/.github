@@ -9,7 +9,10 @@ const SKILL = '.claude/skills/legal-doc-writing/SKILL.md';
 let root = '';
 
 const run = (command: string[], options: { stdin?: string; ci?: boolean } = {}) => {
-  const { GITHUB_BASE_REF: _, CI: __, ...env } = process.env;
+  const { GITHUB_BASE_REF: _, CI: __, ...inherited } = process.env;
+  const name = { GIT_AUTHOR_NAME: 't', GIT_COMMITTER_NAME: 't' };
+  const email = { GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_EMAIL: 't@example.com' };
+  const env = { ...inherited, ...name, ...email };
   const result = Bun.spawnSync(command, {
     cwd: root,
     env: options.ci ? { ...env, CI: 'true' } : env,
@@ -18,14 +21,7 @@ const run = (command: string[], options: { stdin?: string; ci?: boolean } = {}) 
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 };
 const git = (...args: string[]) => {
-  const { code, err } = run([
-    'git',
-    '-c',
-    'user.name=t',
-    '-c',
-    'user.email=t@example.com',
-    ...args,
-  ]);
+  const { code, err } = run(['git', ...args]);
   if (code !== 0) throw new Error(err);
 };
 const check = (...flags: string[]) => run(['node', 'scripts/legal-wording/cli.ts', ...flags]);
@@ -204,20 +200,34 @@ describe('コミット前', () => {
     expect(check('--staged').err).toContain('2026-01-01-v1 です');
   });
 
-  test('マージで取り込んだ文は、足した文に数えない', () => {
-    copy(BASE, 'こちらの変更');
-    commit('topic');
-    git('checkout', '-q', 'main');
-    copy(PLAIN);
-    version(`${TODAY}-v1`);
-    commit('main');
-    git('checkout', '-q', 'topic');
-    run(['git', 'merge', '--no-commit', 'main']);
-    copy(PLAIN, 'こちらの変更');
-    git('add', '-A');
-    const { code, out } = check('--staged');
-    expect(code).toBe(0);
-    expect(out).not.toContain('足した文');
+  describe('マージ', () => {
+    beforeEach(() => {
+      copy(BASE, 'こちらの変更');
+      commit('topic', '2026-01-01T03:00:00Z');
+      git('checkout', '-q', 'main');
+      copy(PLAIN);
+      version('2026-01-01-v2');
+      commit('main', '2026-01-01T03:00:00Z');
+      git('checkout', '-q', 'topic');
+      run(['git', 'merge', '--no-commit', 'main']);
+    });
+
+    test('取り込んだだけの文面には、案内も改訂日の指摘も出さない', () => {
+      copy(PLAIN, 'こちらの変更');
+      git('add', '-A');
+      const { code, out } = check('--staged');
+      expect(code).toBe(0);
+      expect(out).not.toContain('足した文');
+    });
+
+    test('取り込みながら変えた文面は、足した文だけを挙げて改訂日を確かめる', () => {
+      copy(`${PLAIN}送信もします。`, 'こちらの変更');
+      git('add', '-A');
+      const { out, err } = check('--staged');
+      expect(out).toContain('ポリシー: 送信もします。');
+      expect(out).not.toContain(PLAIN);
+      expect(err).toContain('2026-01-01-v2 です');
+    });
   });
 
   test('文面を変えないコミットでは何も出さない', () => {
