@@ -20,6 +20,7 @@
  * 変えず、理由を標準エラーに書く。
  * 作成の要求は GitHub に届いた後で応答が途絶えることがあるので、失敗したら再試行せずに同じ head の
  * open な PR を探し直し、実在を確かめてから結果を返す。
+ * PR の URL を出すときは、後から届くレビューの指摘を拾う手順（followUpNote）も標準エラーに書く。
  *
  * 終了コードと標準出力（理由・状態は標準エラーに書く）:
  *
@@ -34,6 +35,8 @@
  * 4 のときは PR が作られている可能性があるので、再実行する前に GitHub で状態を確かめる。
  */
 import { readFile } from 'node:fs/promises';
+import { detectHost } from './github-doctor.ts';
+import type { HostName } from './github-doctor.ts';
 import { createGitHubPort, runGh } from './github-port.ts';
 import type { GhRunner, GitHubPort, OpenPullRequest } from './github-port.ts';
 import { workingTree } from './hook-utils.ts';
@@ -128,6 +131,28 @@ async function stackNote(
     case 'failed':
       return `1 回のマージで ${defaultBranch} に入る stack になったことを確かめられませんでした。${result.reason} まとめてマージできない間は、いちばん下の PR の base が ${defaultBranch} であることを確かめてから、下から 1 本ずつマージします。`;
   }
+}
+
+/**
+ * PR に後から届くレビューの指摘と CI の結果を、本人に言われる前に拾うための手順。拾う手段はホストで違う。
+ * クラウドの Claude Code は、PR を購読したセッションを GitHub の通知が起こすので、応答を終えた後の指摘も拾う。
+ * 手元では、応答を終えた後に届いた指摘を知らせるものが無い。Claude Code の `/autofix-pr` は、購読する
+ * クラウドのセッションを立てる。既定の指示は「すべて直す」なので、採否を決めさせる指示を渡す。
+ *
+ * - https://code.claude.com/docs/en/claude-code-on-the-web#auto-fix-pull-requests
+ * - https://code.claude.com/docs/en/commands
+ */
+export function followUpNote(host: HostName): string {
+  const extra = {
+    'claude-code-cloud':
+      'その後の分は、この PR を `subscribe_pr_activity` で購読して受け取り、マージされるか閉じられたら解除します。',
+    'claude-code':
+      'その後の分も拾うなら、この PR のブランチで `/autofix-pr CI の失敗は直し、レビューの指摘は 1 件ずつ真偽を確かめて、直すか、直さない理由を返信する` を実行するとクラウドのセッションが引き継ぐ（リポジトリに Claude の GitHub App が要る）ことを、本人に伝えてください。',
+    codex: '',
+    cursor: '',
+    unknown: '',
+  }[host];
+  return `レビューの指摘は、PR の作成・Ready への切り替え・push から数分遅れて届きます。応答を終える前に、付いている指摘を読んでください。${extra}指摘は 1 件ずつ真偽を確かめ、直すか、直さない理由を返信します。手順と、マージを頼む前に確かめることは .claude/rules/ci-workflow.md の「push 後: レビューコメントに対応する」にあります。`;
 }
 
 /** `cwd` のチェックアウトから PR を作る。`runner` は gh の実行（テストは差し替える）。 */
@@ -248,14 +273,17 @@ if (import.meta.main) {
     case 'created':
       console.log(outcome.url);
       if (outcome.note) console.error(outcome.note);
+      console.error(followUpNote(detectHost(process.env).name));
       break;
     case 'exists':
       console.log(outcome.url);
       console.error(outcome.reason);
+      console.error(followUpNote(detectHost(process.env).name));
       break;
     case 'unverified':
       if (outcome.url) console.log(outcome.url);
       console.error(`未検証（PR が作成されている可能性があります）: ${outcome.reason}`);
+      if (outcome.url) console.error(followUpNote(detectHost(process.env).name));
       break;
     case 'refused':
       console.error(`PR を作成しませんでした: ${outcome.reason}`);
