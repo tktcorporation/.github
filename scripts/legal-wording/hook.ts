@@ -14,7 +14,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { CONFIG_PATH, parseConfig } from './config.ts';
 import { comparable, readProse } from './wording.ts';
 
-const CLI = 'scripts/legal-wording/cli.ts';
+/** 動かすのは、このフックの隣の CLI だけ。編集中の作業ツリーにあるコードは、読むだけで実行しない */
+const CLI = join(import.meta.dir, 'cli.ts');
 
 /** 今の文面の要約。設定か文面を読めないときは理由を返し、同じ失敗を 1 度だけ伝える */
 function wordingDigest(tree: string): string {
@@ -50,13 +51,16 @@ const from = edited ? dirname(isAbsolute(edited) ? edited : resolve(cwd, edited)
 const top = await $`git -C ${from} rev-parse --show-toplevel`.quiet().nothrow();
 const tree = top.exitCode === 0 ? top.stdout.toString().trim() : undefined;
 // 検査を入れていないリポジトリやブランチでは何もしない
-const checkable = tree && [CLI, CONFIG_PATH].every((path) => existsSync(join(tree, path)));
-if (checkable && (await wordingChanged(tree, wordingDigest(tree)))) {
+if (
+  tree &&
+  existsSync(join(tree, CONFIG_PATH)) &&
+  (await wordingChanged(tree, wordingDigest(tree)))
+) {
   const run = await $`node ${CLI} --guide`.cwd(tree).quiet().nothrow();
   const additionalContext =
     run.exitCode === 0
       ? run.stdout.toString().trim()
-      : `法的文書の検査（${CLI}）を実行できませんでした:\n${run.stderr.toString().trim()}`;
+      : `法的文書の検査（scripts/legal-wording/cli.ts）を実行できませんでした:\n${run.stderr.toString().trim()}`;
   if (additionalContext)
     console.log(
       JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext } }),

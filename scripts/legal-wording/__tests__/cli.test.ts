@@ -251,7 +251,7 @@ describe('コミット前', () => {
 
 describe('エージェントのフック', () => {
   const hook = (input: object = { cwd: root, tool_input: { command: 'cat copy.ts' } }) =>
-    run([process.execPath, 'scripts/legal-wording/hook.ts'], { stdin: JSON.stringify(input) }).out;
+    run([process.execPath, join(SOURCE, 'hook.ts')], { stdin: JSON.stringify(input) }).out;
 
   test('文面が変わった直後に 1 度だけ案内を出し、関係の無い文言の編集では出さない', () => {
     expect(hook()).toBe('');
@@ -267,6 +267,12 @@ describe('エージェントのフック', () => {
     copy(DETAILED);
     const file = { cwd: tmpdir(), tool_input: { file_path: join(root, 'copy.ts') } };
     expect(hook(file)).toContain('「ブラウザごと」');
+  });
+
+  test('編集中の作業ツリーにある検査のコードは実行しない', () => {
+    write('scripts/legal-wording/cli.ts', "console.log('作業ツリーのコード');");
+    copy(DETAILED);
+    expect(hook()).toContain('「ブラウザごと」');
   });
 
   test('文面を読めないときは、その理由を 1 度だけ伝える', () => {
