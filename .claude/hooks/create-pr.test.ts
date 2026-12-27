@@ -155,8 +155,8 @@ const createdResponse = (headSha: string, baseRef = 'main'): string =>
 describe('PR に後から届く指摘を拾う案内', () => {
   test('拾う手段をホストごとに示し、手段の無いホストには読み直しを求める', () => {
     expect(followUpNote('claude-code-cloud')).toContain('subscribe_pr_activity');
-    // 引数なしの /autofix-pr は、すべての指摘を直すよう指示する。
-    expect(followUpNote('claude-code')).toMatch(/`\/autofix-pr [^`]+`/u);
+    // 引数なしの /autofix-pr は、すべての指摘を直すよう指示する。引数は既定の指示を置き換えるので、CI も含める。
+    expect(followUpNote('claude-code')).toMatch(/`\/autofix-pr [^`]*CI[^`]*指摘[^`]*`/u);
     for (const host of ['claude-code-cloud', 'claude-code', 'codex', 'cursor', 'unknown'] as const)
       expect(followUpNote(host)).toContain('応答を終える前に PR を読み直して');
     for (const host of ['codex', 'cursor', 'unknown'] as const) {
