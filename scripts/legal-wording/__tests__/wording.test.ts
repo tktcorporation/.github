@@ -45,6 +45,7 @@ describe('文面の読み取り', () => {
       { line: 5, text: '第1条' },
       { line: 5, text: '「"等"」を取得します。' },
       { line: 5, text: '続き' },
+      { line: 1, text: '---' },
       { line: 7, text: '請求に応じます。' },
     ]);
   });
@@ -63,15 +64,41 @@ describe('文面の読み取り', () => {
     expect(readProse(markdown, '').unread).toEqual(['policy.md']);
   });
 
-  test('参照する定数の文面を、参照した位置に展開して読む', () => {
-    const read = (policy: string) =>
-      readProse(inCode, `const NOTICE = ["開示します"];\nconst POLICY = ${policy};`);
-    const texts = (policy: string) => read(policy).prose.map(({ text }) => text);
-    expect(texts('[NOTICE]')).toEqual(['開示します', '開示します']);
-    expect(read('[NOTICE]').unread).toEqual([]);
-    const whole = comparable(read('["取得します", NOTICE]').prose);
-    expect(comparable(read('["取得します"]').prose)).not.toBe(whole);
-    expect(comparable(read('[NOTICE, "取得します"]').prose)).not.toBe(whole);
+  describe('ほかの定数の参照', () => {
+    const read = (policy: string, notice = 'const NOTICE = "開示します";') =>
+      readProse(inCode, `${notice}\nconst POLICY = ${policy};`);
+    const texts = (policy: string) => comparable(read(policy).prose);
+
+    test('文を定数へ切り出すだけなら、同じ文面のまま', () => {
+      expect(texts('["取得します", NOTICE]')).toBe('取得します 開示します');
+      expect(texts('[`請求には${NOTICE}。`]')).toBe('請求には開示します。');
+      expect(texts('[...NOTICE]')).toBe('開示します');
+    });
+
+    test('参照を外す・並べ替える変更は、違う文面になる', () => {
+      const whole = texts('["取得します", NOTICE]');
+      expect(texts('["取得します"]')).not.toBe(whole);
+      expect(texts('[NOTICE, "取得します"]')).not.toBe(whole);
+    });
+
+    test('小文字の定数や import した名前も、並べていなければ挙げる', () => {
+      const { unread } = read(
+        '["a", NOTICE, ...shared, `${retention}`, { title: x.title }]',
+        [
+          'import { retention, type Other } from "./other";',
+          'const NOTICE = "a";',
+          'const shared = ["b"];',
+          'const title = "c";',
+        ].join('\n'),
+      );
+      expect(unread).toEqual(['shared', 'retention']);
+    });
+  });
+
+  test('引用符の文字列の中の `${}` は、表示する側が埋める目印として読む', () => {
+    const read = (text: string) =>
+      readProse({ ...inCode, constants: ['POLICY'] }, `const POLICY = ["${text}"];`).prose;
+    expect(comparable(read('月額${plus}'))).not.toBe(comparable(read('月額${voice}')));
   });
 
   test('コメントに残した古い宣言ではなく、今の定数を読む', () => {
@@ -122,6 +149,8 @@ describe('実装の細部を指す語', () => {
 
   test('期間の数字は、書かないと決めた文書だけで止める', () => {
     expect(found('30日間の無料期間', { ...markdown, forbidsDurations: false })).toEqual([]);
+    expect(found('30 営業日以内')).toEqual(['30 営業日']);
+    expect(found('within 7 business days')).toEqual(['7 business days']);
   });
 
   test('理由を付けて外した語句は通し、ほかの場所の同じ語は止める', () => {
@@ -186,6 +215,7 @@ describe('設定', () => {
   });
 
   test.each([
+    ['同じ名前の文書', { ...config, documents: [markdown, markdown] }, 'ポリシー'],
     ['知らない項目', { ...config, documents: [{ ...markdown, constant: ['A'] }] }, 'constant'],
     ['文書が無い', { ...config, documents: [] }, 'documents'],
     [

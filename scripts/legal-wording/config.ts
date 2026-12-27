@@ -96,5 +96,10 @@ const check = object({
 export function parseConfig(source: string): LegalWordingConfig {
   const value: unknown = JSON.parse(source);
   check(value, 'config');
-  return value as LegalWordingConfig;
+  const config = value as LegalWordingConfig;
+  const names = config.documents.map(({ name }) => name);
+  // 過去の版の文書は、名前で探して比べる
+  const repeated = names.find((name, at) => names.indexOf(name) !== at);
+  if (repeated !== undefined) fail('config.documents', `に同じ name（${repeated}）が 2 つあります`);
+  return config;
 }
