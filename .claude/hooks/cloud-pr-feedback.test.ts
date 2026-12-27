@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import cloudPrFeedback from '../../.codex/cloud-pr-feedback.cjs';
@@ -237,6 +237,70 @@ describe('connector feedback boundary', () => {
         expect(await currentBranch(cwd)).toBe(branch);
         expect(await reviewCountFile({ cwd })).toEndWith(`${encodeURIComponent(branch)}.rounds`);
       }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test('observe は、部外者の指摘を本人に伝える分として返し、指摘の数に入れない', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'feedback-observe-'));
+    try {
+      const git = (...args: string[]) =>
+        expect(
+          Bun.spawnSync({ cmd: ['git', ...args], cwd, stdout: 'ignore', stderr: 'ignore' })
+            .exitCode,
+        ).toBe(0);
+      git('init', '-q', '-b', 'fix/branch');
+      git('remote', 'add', 'origin', 'https://github.com/owner/repo.git');
+      git(
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '--allow-empty',
+        '-q',
+        '-m',
+        'init',
+      );
+      // リモートの head だけを決まった値にし、ほかは本物の git に渡す。
+      const bin = join(cwd, 'bin');
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, 'git'),
+        `#!/bin/sh\ncase " $* " in\n  *' ls-remote '*) printf '%s\\trefs/heads/fix/branch\\n' '${head}' ;;\n  *) exec '${Bun.which('git')}' "$@" ;;\nesac\n`,
+      );
+      chmodSync(join(bin, 'git'), 0o755);
+      const child = Bun.spawn(['bun', join(import.meta.dir, 'cloud-pr-feedback.ts'), 'observe'], {
+        cwd,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        stdin: new Blob([
+          JSON.stringify({
+            repository: options.repository,
+            branch: options.branch,
+            prNumber: options.prNumber,
+            observedAt: currentUtc(),
+            viewerLogin: 'me',
+            pr,
+            comments: [botComment, strangerComment],
+            reviews: [],
+          }),
+        ]),
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      const [output, error] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(error).toBe('');
+      expect(JSON.parse(output)).toMatchObject({
+        comments: ['comment:11'],
+        commentCount: 1,
+        outsiderCount: 1,
+        outsiders: [{ id: 'comment:12', login: 'stranger', path: 'a.ts' }],
+        verdict: 'observed',
+      });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

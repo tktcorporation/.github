@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pullsPayload, writeFakeGh } from './fake-gh.ts';
+import { newExternalReviewHistory } from './pr-feedback-policy.ts';
+import { externalReviewFile } from './review-count.ts';
 
 test('未解決スレッドがなくてもレビュー本文の変更要求を一度知らせる', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'stop-review-body-'));
@@ -95,7 +97,15 @@ test('対応してよい人の発言だけに対応を求め、部外者の発�
     });
 
     // 部外者の返信が後ろに付いても、手前にある関係者の返信を見落とさない。
-    const hidden = await run('hidden', threads(finding, decline, insist, noise));
+    const log = join(cwd, 'gh.log');
+    const hidden = await run('hidden', {
+      ...threads(finding, decline, insist, noise),
+      FAKE_GH_LOG: log,
+    });
+    // 偽の gh は求めた欄に関係なく応答を返すので、見分けるのに要る欄を求めていることも確かめる。
+    expect(await Bun.file(log).text()).toContain(
+      'comments(last:100){ nodes{ databaseId author{ __typename login } authorAssociation body } }',
+    );
     expect(hidden).toContain('未対応のレビュースレッドが 1 件');
     expect(hidden).toContain('(mate): やはり直して');
     expect(hidden).toContain('a.ts:3 (stranger)【対応の対象外。本人に伝える】');
@@ -111,6 +121,35 @@ test('対応してよい人の発言だけに対応を求め、部外者の発�
       expect(output).toContain('a.ts:3 (stranger)【対応の対象外。本人に伝える】');
       expect(output).not.toContain('再レビュー');
     }
+
+    // 部外者の変更要求が、書いた人を見分けずに履歴へ記録されていても、やり直しは求めない。
+    const history = await externalReviewFile({ cwd });
+    await mkdir(dirname(history), { recursive: true });
+    await Bun.write(
+      history,
+      JSON.stringify({
+        ...newExternalReviewHistory(42),
+        heads: ['head'],
+        seenComments: ['review:9'],
+      }),
+    );
+    const recorded = await run('recorded', {
+      FAKE_REVIEWS: JSON.stringify([
+        [
+          {
+            id: 9,
+            commit_id: 'head',
+            submitted_at: '2026-09-23T00:00:00Z',
+            state: 'CHANGES_REQUESTED',
+            author_association: 'NONE',
+            user: { login: 'stranger', type: 'User' },
+          },
+        ],
+      ]),
+    });
+    expect(recorded).toContain('レビュー本文 (stranger)【対応の対象外。本人に伝える】');
+    expect(recorded).not.toContain('再レビュー');
+    await rm(history);
 
     // GraphQL が使えない環境では、部外者のコメントを REST の取得から知らせる。
     const rest = await run('rest', {
