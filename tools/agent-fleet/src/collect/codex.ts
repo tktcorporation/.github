@@ -147,6 +147,27 @@ export function findRolloutPath(sessionsDir: string, threadId: string): string |
 }
 
 const ROLLOUT_BYTES = 256 * 1024;
+const MAX_ROLLOUT_TAIL_BYTES = 8 * 1024 * 1024;
+
+const hasTurnState = (records: unknown[]): boolean => {
+  const recs = records.map(asRec);
+  return (
+    recs.some((r) => r?.type === 'turn_context') &&
+    recs.some((r) => {
+      const type = r?.type === 'event_msg' ? asRec(r.payload)?.type : null;
+      return type === 'task_started' || type === 'task_complete';
+    })
+  );
+};
+
+// 1 つの turn が長いと、turn の開始と model の記録が末尾の窓より前に出る。見つかるまで窓を広げ、
+// 1 回の読み取りが重くなりすぎないように上限で止める。
+function readRolloutTail(path: string, size: number): unknown[] {
+  for (let bytes = ROLLOUT_BYTES; ; bytes = Math.min(bytes * 4, MAX_ROLLOUT_TAIL_BYTES)) {
+    const records = parseJsonl(readTail(path, bytes));
+    if (bytes >= size || bytes >= MAX_ROLLOUT_TAIL_BYTES || hasTurnState(records)) return records;
+  }
+}
 
 const emptyHead = { cwd: null, branch: null, forkedFromId: null };
 const emptyTail = { lastAgentMessage: null, inProgress: false, lastEventAt: null, model: null };
@@ -163,9 +184,7 @@ function readRollout(path: string, cache: CodexCache): { head: RolloutHead; tail
     const hit = cache.summaries.get(path);
     if (hit && hit.size === size) return { head: hit.head, tail: hit.tail };
     const head = extractRolloutHead(parseJsonl(readHead(path, ROLLOUT_BYTES)));
-    const tail = extractRolloutTail(
-      parseJsonl(size <= ROLLOUT_BYTES ? readHead(path, ROLLOUT_BYTES) : readTail(path, ROLLOUT_BYTES)),
-    );
+    const tail = extractRolloutTail(readRolloutTail(path, size));
     cache.summaries.set(path, { size, head, tail });
     return { head, tail };
   } catch {

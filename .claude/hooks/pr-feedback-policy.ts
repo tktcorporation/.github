@@ -121,13 +121,12 @@ export function judgeExternalPush(
   reviewedHeadPublished = false,
   reviewable: ReadonlySet<string> | null = null,
 ): PushVerdict {
+  // 外部の指摘が無い PR への追加コミットは、レビューの記録が無くても通す。
+  if (history.heads.length === 0) return 'allow';
   if (needsUserDecision(history)) return 'consult_user';
-  // 成功した push の後は通常の追加コミットを再レビュー対象にしない。
-  // push 失敗後に HEAD が変わった場合は、未公開の通過記録を流用しない。
-  if (
-    history.reviewedCommentCount >= history.seenComments.length &&
-    (rounds.at(-1)?.sha === currentSha || reviewedHeadPublished)
-  )
+  // 成功した push の後は通常の追加コミットを再レビュー対象にしない。まだ公開していない HEAD は、
+  // 通過の記録があっても下で収束を判定し直す（push に失敗した後、別のコミットに指摘が残りうる）。
+  if (history.reviewedCommentCount >= history.seenComments.length && reviewedHeadPublished)
     return 'allow';
   const baseline = Math.max(
     history.roundsAtLastFeedback,

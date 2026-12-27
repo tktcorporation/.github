@@ -10,6 +10,8 @@ await $`mise exec -- playwright install chromium`;
 const paths = [
   ...new Bun.Glob('.cache/ms-playwright/chromium-*/chrome-linux/chrome').scanSync({
     cwd: process.env.HOME,
+    // `.cache` を辿る。Bun の版によっては既定で隠しディレクトリを飛ばす
+    dot: true,
   }),
 ];
 console.log(`✅ セットアップ完了: ${paths[0] ?? 'not found'}`);
