@@ -155,10 +155,12 @@ const createdResponse = (headSha: string, baseRef = 'main'): string =>
 describe('PR に後から届く指摘を拾う案内', () => {
   test('拾う手段をホストごとに示し、手段の無いホストには読み直しを求める', () => {
     expect(followUpNote('claude-code-cloud')).toContain('subscribe_pr_activity');
-    expect(followUpNote('claude-code')).toContain('/autofix-pr');
+    // 引数なしの /autofix-pr は、すべての指摘を直すよう指示する。
+    expect(followUpNote('claude-code')).toMatch(/`\/autofix-pr [^`]+`/u);
+    for (const host of ['claude-code-cloud', 'claude-code', 'codex', 'cursor', 'unknown'] as const)
+      expect(followUpNote(host)).toContain('応答を終える前に PR を読み直して');
     for (const host of ['codex', 'cursor', 'unknown'] as const) {
       const note = followUpNote(host);
-      expect(note).toContain('PR を読み直し');
       expect(note).not.toMatch(/subscribe_pr_activity|autofix-pr/u);
     }
   });
@@ -177,7 +179,12 @@ describe('PR に後から届く指摘を拾う案内', () => {
         ...cloud,
         FAKE_GH_PULLS: JSON.stringify([pullRow(42, repo.sha)]),
       });
-      for (const result of [created, existing])
+      const unverified = await run(repo, 'full', {
+        ...cloud,
+        FAKE_GH_CREATED: createdResponse('f'.repeat(40)),
+      });
+      expect(unverified.code).toBe(EXIT_CODE.unverified);
+      for (const result of [created, existing, unverified])
         expect(result.stderr).toContain('subscribe_pr_activity');
       const refused = await run(repo, 'missing', cloud);
       expect(refused.stderr).not.toContain('subscribe_pr_activity');

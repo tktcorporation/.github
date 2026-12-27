@@ -20,7 +20,7 @@
  * 変えず、理由を標準エラーに書く。
  * 作成の要求は GitHub に届いた後で応答が途絶えることがあるので、失敗したら再試行せずに同じ head の
  * open な PR を探し直し、実在を確かめてから結果を返す。
- * PR があるときは、後から届くレビューの指摘を拾う手順（followUpNote）も標準エラーに書く。
+ * PR の URL を出すときは、後から届くレビューの指摘を拾う手順（followUpNote）も標準エラーに書く。
  *
  * 終了コードと標準出力（理由・状態は標準エラーに書く）:
  *
@@ -136,24 +136,22 @@ async function stackNote(
 /**
  * PR に後から届くレビューの指摘と CI の結果を、本人に言われる前に拾うための手順。拾う手段はホストで違う。
  * クラウドの Claude Code は、PR を購読したセッションを GitHub の通知が起こすので、応答を終えた後の指摘も拾う。
- * 手元の Claude Code では Stop フックが動いている間しか拾えない。`/autofix-pr` は、同じ購読をするクラウドの
- * セッションを立てる（https://code.claude.com/docs/en/claude-code-on-the-web#auto-fix-pull-requests）。
+ * 手元では、応答を終えた後に届いた指摘を知らせるものが無い。Claude Code の `/autofix-pr` は、購読する
+ * クラウドのセッションを立てる。既定の指示は「すべて直す」なので、採否を決めさせる指示を渡す。
+ *
+ * - https://code.claude.com/docs/en/claude-code-on-the-web#auto-fix-pull-requests
+ * - https://code.claude.com/docs/en/commands
  */
 export function followUpNote(host: HostName): string {
+  const reread = '応答を終える前に PR を読み直してください。';
   const watch = {
-    'claude-code-cloud':
-      'この PR を `subscribe_pr_activity` で購読し、マージされるか閉じられたら解除してください。購読のツールが無ければ、応答を終える前に PR を読み直します。',
-    'claude-code':
-      '作業中に届いた指摘は Stop フックが知らせます。作業を終えた後の指摘も拾うなら、この PR のブランチで `/autofix-pr` を実行するとクラウドのセッションが引き継ぐことを、本人に伝えてください。',
-    codex: null,
-    cursor: null,
-    unknown: null,
+    'claude-code-cloud': `この PR を \`subscribe_pr_activity\` で購読し、マージされるか閉じられたら解除してください。購読できないか、このセッションには届かないと返されたら、${reread}`,
+    'claude-code': `${reread}その後に届く指摘も拾うなら、この PR のブランチで \`/autofix-pr 指摘は 1 件ずつ真偽を確かめ、直すか、直さない理由を返信する\` を実行するとクラウドのセッションが引き継ぐ（リポジトリに Claude の GitHub App が要る）ことを、本人に伝えてください。`,
+    codex: reread,
+    cursor: reread,
+    unknown: reread,
   }[host];
-  return [
-    'レビューの指摘は PR の作成から数分遅れて届きます。',
-    watch ?? '応答を終える前に PR を読み直し、その後に届いた指摘は次に作業を始めるときに拾います。',
-    '指摘は 1 件ずつ真偽を確かめ、直すか、直さない理由を返信します（.claude/rules/ci-workflow.md の「push 後: レビューコメントに対応する」）。マージを頼むのは、最新の head へのレビューが終わり、未対応の指摘が無いことを確かめた後にしてください。',
-  ].join('');
+  return `レビューの指摘は PR の作成から数分遅れて届きます。${watch}指摘は 1 件ずつ真偽を確かめ、直すか、直さない理由を返信します。手順と、マージを頼む前に確かめることは .claude/rules/ci-workflow.md の「push 後: レビューコメントに対応する」にあります。`;
 }
 
 /** `cwd` のチェックアウトから PR を作る。`runner` は gh の実行（テストは差し替える）。 */
@@ -284,6 +282,7 @@ if (import.meta.main) {
     case 'unverified':
       if (outcome.url) console.log(outcome.url);
       console.error(`未検証（PR が作成されている可能性があります）: ${outcome.reason}`);
+      if (outcome.url) console.error(followUpNote(detectHost(process.env).name));
       break;
     case 'refused':
       console.error(`PR を作成しませんでした: ${outcome.reason}`);
