@@ -210,6 +210,8 @@ describe('lint と CI', () => {
   test('改訂日の正本から値を読めなければ落とす', () => {
     write('versions.ts', 'export const V = {};\n');
     expect(check().err).toContain('改訂日か版');
+    rmSync(join(root, 'versions.ts'));
+    expect(check().err).toContain('改訂日か版');
   });
 });
 

@@ -187,7 +187,7 @@ for (const document of config.documents) {
 
   const { path, pattern, everyChange } = document.revision;
   const current = readRevision(document, show(target, path) ?? '');
-  if (current === undefined || (!everyChange && !startsWithDate(current))) {
+  if (!current || (!everyChange && !startsWithDate(current))) {
     const expected = everyChange
       ? ''
       : '。YYYY-MM-DD で始まる値にするか、everyChange を付けてください';
