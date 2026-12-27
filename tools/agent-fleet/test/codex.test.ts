@@ -109,15 +109,19 @@ describe('collectCodexThreads', () => {
     mkdirSync(dir, { recursive: true });
     const line = (type: string, payload: unknown) =>
       `${JSON.stringify({ timestamp: '2026-09-05T00:00:00Z', type, payload })}\n`;
-    writeFileSync(
-      join(dir, 'rollout-2026-09-05T00-00-00-thread-long.jsonl'),
+    const long =
       line('event_msg', { type: 'task_started' }) +
-        line('turn_context', { model: 'model-x' }) +
-        line('response_item', { text: 'x'.repeat(1000) }).repeat(400),
+      line('turn_context', { model: 'model-x' }) +
+      line('response_item', { text: 'x'.repeat(1000) }).repeat(400);
+    writeFileSync(join(dir, 'rollout-2026-09-05T00-00-00-thread-long.jsonl'), long);
+    writeFileSync(
+      join(dir, 'rollout-2026-09-05T00-00-00-thread-aborted.jsonl'),
+      long + line('event_msg', { type: 'turn_aborted', reason: 'interrupted' }),
     );
-    const r = await collectCodexThreads(['thread-long'], home);
+    const r = await collectCodexThreads(['thread-long', 'thread-aborted'], home);
     if (!r.ok) throw new Error('should not fail');
     expect(r.value[0]).toMatchObject({ inProgress: true, model: 'model-x' });
+    expect(r.value[1]).toMatchObject({ inProgress: false, model: 'model-x' });
   });
   test('rollout パスがディレクトリでも thread は既定値で返る', async () => {
     const dirRolloutHome = join(import.meta.dir, 'fixtures', 'codex-dir-rollout');

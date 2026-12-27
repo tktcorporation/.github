@@ -95,6 +95,7 @@ export function extractRolloutTail(
     const ts = time(r.timestamp);
     if (ts !== null) lastEventAt = Math.max(lastEventAt ?? 0, ts);
     if (p?.type === 'task_started') inProgress = true;
+    if (p?.type === 'turn_aborted') inProgress = false;
     if (p?.type === 'task_complete') {
       inProgress = false;
       const msg = str(p.last_agent_message);
@@ -155,7 +156,7 @@ const hasTurnState = (records: unknown[]): boolean => {
     recs.some((r) => r?.type === 'turn_context') &&
     recs.some((r) => {
       const type = r?.type === 'event_msg' ? asRec(r.payload)?.type : null;
-      return type === 'task_started' || type === 'task_complete';
+      return type === 'task_started' || type === 'task_complete' || type === 'turn_aborted';
     })
   );
 };
