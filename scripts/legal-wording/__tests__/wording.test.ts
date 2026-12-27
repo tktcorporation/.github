@@ -4,6 +4,7 @@ import {
   addedSentences,
   comparable,
   findWordingProblems,
+  isRevisionReverted,
   isRevisionStale,
   readProse,
   readRevision,
@@ -124,6 +125,16 @@ describe('変わった文と改訂日', () => {
   test('日付で始まる値だけを、文面を変えた日と比べられるとみなす', () => {
     expect(startsWithDate('2026-01-02-v1')).toBe(true);
     expect(startsWithDate('2026年1月2日')).toBe(false);
+  });
+
+  test.each([
+    ['2026-01-02-v1', '2026-01-01-v3', true],
+    ['2026-01-02-v2', '2026-01-02-v1', true],
+    ['2026-01-02-v9', '2026-01-02-v10', false],
+    ['2026-01-02', '2026-01-02', false],
+    ['v3', 'v1', false],
+  ])('%s から %s は、戻っているか: %s', (past, head, expected) => {
+    expect(isRevisionReverted(past, head)).toBe(expected);
   });
 
   test('同じ日の改訂の上に重ねる変更は、版を毎回変える文書だけで止める', () => {

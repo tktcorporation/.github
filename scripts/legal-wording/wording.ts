@@ -175,6 +175,12 @@ export const readRevision = (document: LegalDocument, source: string): string | 
 /** 文面を変えた日と比べられる形か */
 export const startsWithDate = (revision: string) => /^\d{4}-\d{2}-\d{2}(?!\d)/u.test(revision);
 
+/** 改訂日か版が、過去の値（`past`）より前へ戻っているか。版の競合を古い側で解消したときなどに起きる */
+export const isRevisionReverted = (past: string, head: string): boolean =>
+  startsWithDate(past) &&
+  startsWithDate(head) &&
+  head.localeCompare(past, 'en', { numeric: true }) < 0;
+
 /**
  * 文面を変えたのに、改訂日や版が古いままか。base から動かしていれば、マージまでに日が経っても問わない。
  * `everyChange` でない文書は、同じ日に出た改訂の上に重ねる変更なら、値が既にその日なので動かさなくてよい。

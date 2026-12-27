@@ -220,11 +220,13 @@ describe('コミット前', () => {
       expect(out).not.toContain('足した文');
     });
 
-    test('取り込んだ文面の版を、競合の解消で元の値に戻すと止める', () => {
+    test('競合の解消で版を古い値に戻すと、コミット前も、マージした後も止める', () => {
       copy(PLAIN, 'こちらの変更');
       version('2026-01-01-v1');
       git('add', '-A');
-      expect(check('--staged').err).toContain('2026-01-01-v1 です');
+      expect(check('--staged').err).toContain('2026-01-01-v2 から 2026-01-01-v1 に戻っています');
+      commit('merge');
+      expect(check().err).toContain('2026-01-01-v2 から 2026-01-01-v1 に戻っています');
     });
 
     test('取り込みながら変えた文面は、足した文だけを挙げて改訂日を確かめる', () => {

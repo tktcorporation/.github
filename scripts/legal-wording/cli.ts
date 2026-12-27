@@ -20,6 +20,7 @@ import {
   addedSentences,
   comparable,
   findWordingProblems,
+  isRevisionReverted,
   isRevisionStale,
   readProse,
   readRevision,
@@ -146,9 +147,15 @@ for (const document of config.documents) {
   if (before === undefined) uncompared.push(document.name);
   // 取り込み中のマージの相手。相手の側で足された文と改訂は、この変更のものに数えない
   const merging = versionAt('MERGE_HEAD', document);
-  const sameText = (past: typeof before) =>
-    past !== undefined && comparable(past.prose) === comparable(head);
-  const same = sameText(before) || (sameText(merging) && merging?.revision === current);
+  const past = [before, merging].filter((version) => version !== undefined);
+  const newer = past.find(({ revision }) => revision && isRevisionReverted(revision, current));
+  if (newer) {
+    problems.push(
+      `${document.name}の改訂日か版（${path}）が、${newer.revision} から ${current} に戻っています。${newer.revision} 以降の値にしてください`,
+    );
+    continue;
+  }
+  const same = past.some(({ prose }) => comparable(prose) === comparable(head));
   if (base === undefined || before === undefined || same) continue;
   const known = [...before.prose, ...(merging?.prose ?? [])];
   added.push(...addedSentences(known, head).map((sentence) => `${document.name}: ${sentence}`));
