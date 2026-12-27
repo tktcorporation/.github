@@ -174,6 +174,18 @@ test('対応してよい人の発言だけに対応を求め、部外者の発�
     expect(backed).toContain('(mate): mate の文');
     expect(backed).toContain('再レビュー');
 
+    // レビュー済みの指摘に付いた返信は、解決済みかどうか分からないので知らせない。
+    await Bun.write(
+      history,
+      JSON.stringify({
+        ...newExternalReviewHistory(42),
+        heads: ['head'],
+        seenComments: ['comment:7'],
+        reviewedCommentCount: 1,
+      }),
+    );
+    expect(await rest('done', row(7, 'mate'), row(8, 'mate', { in_reply_to_id: 7 }))).toBe('');
+
     // 部外者が何件書いても、知らせは長くならない。
     const flood = await rest(
       'flood',

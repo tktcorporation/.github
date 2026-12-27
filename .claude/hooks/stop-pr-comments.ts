@@ -72,7 +72,7 @@ const resolvedKnown = threadResult.kind === 'ok' && loginResult.kind === 'ok';
 async function threadsFromComments(): Promise<ReviewThread[]> {
   if (observed.kind !== 'found') return [];
   const { seenComments, reviewedCommentCount } = observed.history;
-  const reviewed = new Set(seenComments.slice(0, reviewedCommentCount));
+  const pending = new Set(seenComments.slice(reviewedCommentCount));
   const rows = await port.reviewComments(number);
   const threads = new Map<number, ReviewThread>();
   for (const row of rows.kind === 'ok' ? rows.value : []) {
@@ -86,14 +86,17 @@ async function threadsFromComments(): Promise<ReviewThread[]> {
       comments: { nodes: [] },
     };
     threads.set(root, thread);
-    if (reviewed.has(`comment:${row.id}`)) continue;
     const user = isRecord(row.user) && typeof row.user.login === 'string' ? row.user : null;
-    thread.comments.nodes.push({
+    const comment = {
       databaseId: row.id,
       author: user && { __typename: String(user.type), login: String(user.login) },
       authorAssociation: String(row.author_association),
       body: typeof row.body === 'string' ? row.body : '',
-    });
+    };
+    // 解決済みかどうかが分からないので、対応してよい人の発言は、まだレビューしていない指摘に絞る。
+    // 絞らないと、終わったスレッドの返信をセッションのたびに知らせる。
+    if (comment.author?.login === login || !mayActOn(comment) || pending.has(`comment:${row.id}`))
+      thread.comments.nodes.push(comment);
   }
   return [...threads.values()];
 }
