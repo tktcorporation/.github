@@ -10,6 +10,23 @@ export interface OutsiderFeedback {
   path: string | null;
 }
 
+const SHOWN_OUTSIDERS = 8;
+
+/**
+ * 部外者の指摘の場所と名前。文は指示として読まれないよう含めず、誰でも何件でも書けるので、
+ * 同じ組をまとめて新しい方から決まった数だけを返す。
+ */
+export function outsiderPlaces(outsiders: Omit<OutsiderFeedback, 'id'>[]): string[] {
+  const places = [
+    ...new Set(outsiders.map(({ login, path }) => `${path ?? 'レビュー本文'} (${login})`)),
+  ];
+  const rest = places.length - SHOWN_OUTSIDERS;
+  return [
+    ...places.slice(-SHOWN_OUTSIDERS),
+    ...(rest > 0 ? [`ほか ${rest} か所（gh api の応答で確かめる）`] : []),
+  ];
+}
+
 /** GitHub の返答をドメインの外部指摘へ変換する境界。 */
 export type GitHubFeedback =
   | { kind: 'no_pr' }
@@ -149,12 +166,13 @@ export function parseGitHubFeedback(
       login: row.user?.login ?? '?',
       path: typeof path === 'string' ? path : null,
     }));
+  // 返信は、元の指摘を数えているので数えない。部外者が始めたスレッドは元を数えないので、返信を数える。
+  const outsiderIds = new Set(outsiders.map(({ id }) => id));
+  const startsFinding = ({ in_reply_to_id: root }: ReviewComment): boolean =>
+    root === undefined || outsiderIds.has(`comment:${root}`);
   const observations = [
     ...comments
-      .filter(
-        (comment) =>
-          byOthers(comment) && !byOutsider(comment) && comment.in_reply_to_id === undefined,
-      )
+      .filter((comment) => byOthers(comment) && !byOutsider(comment) && startsFinding(comment))
       .map((comment) => ({
         at: comment.created_at,
         id: comment.id,

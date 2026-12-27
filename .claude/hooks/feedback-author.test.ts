@@ -61,12 +61,18 @@ describe('対応してよい相手の見分け', () => {
         row(1, 'COLLABORATOR', 'mate'),
         row(2, 'NONE', 'stranger'),
         outsiderReply,
+        // 関係者の返信は、部外者が始めたスレッドのものだけを新しい指摘として数える。
+        { ...row(6, 'COLLABORATOR', 'mate'), in_reply_to_id: 1 },
+        { ...row(7, 'COLLABORATOR', 'mate'), in_reply_to_id: 2 },
         row(4, 'OWNER', 'me'),
       ],
       [{ ...row(5, 'NONE', 'stranger'), submitted_at: '2025-12-31T00:00:00Z' }],
     );
     if (result.kind !== 'found') throw new Error(result.kind);
-    expect(result.observations.flatMap(({ commentIds }) => commentIds)).toEqual(['comment:1']);
+    expect(result.observations.flatMap(({ commentIds }) => commentIds)).toEqual([
+      'comment:1',
+      'comment:7',
+    ]);
     // クラウドでは新しい方から数件だけを渡すので、種類によらず古い順に並べる。
     expect(result.outsiders).toEqual([
       { id: 'review:5', login: 'stranger', path: null },

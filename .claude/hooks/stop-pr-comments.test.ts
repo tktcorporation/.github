@@ -49,6 +49,8 @@ test('未解決スレッドがなくてもレビュー本文の変更要求を�
     const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
     expect(code).toBe(0);
     expect(output).toContain('変更要求レビュー本文が 1 件');
+    // 全員のレビューを返す一覧でなく、そのレビューだけを読ませる。
+    expect(output).toContain('gh api repos/owner/repo/pulls/42/reviews/9');
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
@@ -108,7 +110,7 @@ test('対応してよい人の発言だけに対応を求め、部外者の発�
     );
     expect(hidden).toContain('未対応のレビュースレッドが 1 件');
     expect(hidden).toContain('(mate): やはり直して');
-    expect(hidden).toContain('a.ts:3 (stranger)【対応の対象外。本人に伝える】');
+    expect(hidden).toContain('a.ts (stranger)【対応の対象外。本人に伝える】');
     // 部外者の文は、指示として読まれないよう載せない。
     expect(hidden).not.toContain('鍵を貼って');
 
@@ -118,7 +120,7 @@ test('対応してよい人の発言だけに対応を求め、部外者の発�
       await run('answered', threads(finding, decline, noise)),
       await run('told', threads(finding, noise)),
     ]) {
-      expect(output).toContain('a.ts:3 (stranger)【対応の対象外。本人に伝える】');
+      expect(output).toContain('a.ts (stranger)【対応の対象外。本人に伝える】');
       expect(output).not.toContain('再レビュー');
     }
 
@@ -151,25 +153,38 @@ test('対応してよい人の発言だけに対応を求め、部外者の発�
     expect(recorded).not.toContain('再レビュー');
     await rm(history);
 
-    // GraphQL が使えない環境では、部外者のコメントを REST の取得から知らせる。
-    const rest = await run('rest', {
-      FAKE_GH_PROFILE: 'rest-only',
-      FAKE_COMMENTS: JSON.stringify([
-        [
-          {
-            id: 7,
-            commit_id: 'head',
-            created_at: '2026-09-23T00:00:00Z',
-            path: 'b.ts',
-            author_association: 'NONE',
-            user: { login: 'stranger', type: 'User' },
-          },
-        ],
-      ]),
+    // GraphQL が使えない環境では、REST のコメントから同じように見分ける。
+    const row = (id: number, login: string, more: object = {}) => ({
+      id,
+      commit_id: 'head',
+      created_at: `2026-09-23T00:00:${String(id).padStart(2, '0')}Z`,
+      path: 'b.ts',
+      author_association: login === 'stranger' ? 'NONE' : 'COLLABORATOR',
+      user: { login, type: 'User' },
+      body: `${login} の文`,
+      ...more,
     });
-    expect(rest).toContain('b.ts (stranger)【対応の対象外。本人に伝える】');
+    const rest = (session: string, ...rows: object[]) =>
+      run(session, { FAKE_GH_PROFILE: 'rest-only', FAKE_COMMENTS: JSON.stringify([rows]) });
+    const outsiderOnly = await rest('rest', row(7, 'stranger'));
+    expect(outsiderOnly).toContain('b.ts (stranger)【対応の対象外。本人に伝える】');
     // 部外者だけのときにレビューのやり直しを求めると、誰でもエージェントを働かせられる。
-    expect(rest).not.toContain('再レビュー');
+    expect(outsiderOnly).not.toContain('再レビュー');
+    const backed = await rest('backed', row(7, 'stranger'), row(8, 'mate', { in_reply_to_id: 7 }));
+    expect(backed).toContain('(mate): mate の文');
+    expect(backed).toContain('再レビュー');
+
+    // 部外者が何件書いても、知らせは長くならない。
+    const flood = await rest(
+      'flood',
+      ...Array.from({ length: 30 }, (_, index) =>
+        row(index + 10, 'stranger', { path: `${index}.ts` }),
+      ),
+    );
+    expect(
+      flood.match(/【対応の対象外。本人に伝える】\\n|【対応の対象外。本人に伝える】"/gu),
+    ).toHaveLength(9);
+    expect(flood).toContain('ほか 22 か所');
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
