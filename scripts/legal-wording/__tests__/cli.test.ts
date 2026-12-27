@@ -433,6 +433,12 @@ describe('エージェントのフック', () => {
     expect(hook()).toBe('');
   });
 
+  test('並べていない定数の参照を足したときも、その場で伝える', () => {
+    expect(hook()).toBe('');
+    write('copy.ts', `const EXTRA = "追加";\nexport const POLICY = ["${BASE}", EXTRA];\n`);
+    expect(hook()).toContain('EXTRA');
+  });
+
   test('設定の無いリポジトリでは何もしない', () => {
     rmSync(join(root, '.config'), { recursive: true });
     copy(DETAILED);
