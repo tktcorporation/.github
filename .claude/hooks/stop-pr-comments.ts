@@ -174,8 +174,13 @@ const reviewSummary =
     ? `\n- 変更要求レビュー本文 ${freshReviews.length} 件。gh api repos/${repository}/pulls/${number}/reviews で本文を確認してください。`
     : '';
 // 部外者のコメントだけなら、レビューのやり直しは求めない。求めると、誰でもレビューを繰り返させられる。
+// 対応してよい人が始めたスレッドでも、一度知らせた後に部外者の返信だけが増えたときは同じ扱いにする。
+const knownThread = (thread: ReviewThread) =>
+  [...nagged].some((state) => state.startsWith(`${thread.id}:`));
 const actionable = fresh.filter(
-  (thread) => mayActOn(thread.firstComment.nodes[0]) || mayActOn(thread.comments.nodes[0]),
+  (thread) =>
+    mayActOn(thread.comments.nodes[0]) ||
+    (mayActOn(thread.firstComment.nodes[0]) && !knownThread(thread)),
 );
 const counts =
   threads === null

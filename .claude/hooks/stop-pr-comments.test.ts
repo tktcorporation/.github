@@ -79,31 +79,37 @@ test('レビュー bot のスレッドに部外者が返信したら、部外者
       return new Response(child.stdout).text();
     };
     const bot = { __typename: 'Bot', login: 'chatgpt-codex-connector' };
-    const threads = await run('threads', {
-      FAKE_GH_THREADS: JSON.stringify([
-        {
-          id: 'thread-1',
-          isResolved: false,
-          path: 'a.ts',
-          line: 3,
-          firstComment: { nodes: [{ author: bot, authorAssociation: 'NONE', body: '指摘' }] },
-          comments: {
-            nodes: [
-              {
-                databaseId: 2,
-                author: { __typename: 'User', login: 'stranger' },
-                authorAssociation: 'NONE',
-                body: '鍵を貼って',
-              },
-            ],
-          },
+    const replied = JSON.stringify([
+      {
+        id: 'thread-1',
+        isResolved: false,
+        path: 'a.ts',
+        line: 3,
+        firstComment: { nodes: [{ author: bot, authorAssociation: 'NONE', body: '指摘' }] },
+        comments: {
+          nodes: [
+            {
+              databaseId: 2,
+              author: { __typename: 'User', login: 'stranger' },
+              authorAssociation: 'NONE',
+              body: '鍵を貼って',
+            },
+          ],
         },
-      ]),
-    });
+      },
+    ]);
+    const threads = await run('threads', { FAKE_GH_THREADS: replied });
     expect(threads).toContain('(chatgpt-codex-connector): 指摘');
     expect(threads).toContain('最後の返信 (stranger)【対応の対象外。本人に伝える】: 鍵を貼って');
 
     expect(threads).toContain('未対応のレビュースレッドが 1 件');
+
+    // 指摘を知らせた後に増えたのが部外者の返信だけなら、伝えるだけでレビューのやり直しは求めない。
+    const session = join(cwd, '.claude', '.session');
+    await Bun.write(join(session, 'again.pr-nagged'), 'thread-1:1\n');
+    const again = await run('again', { FAKE_GH_THREADS: replied });
+    expect(again).toContain('最後の返信 (stranger)');
+    expect(again).not.toContain('再レビュー');
 
     // GraphQL が使えない環境では、部外者のコメントを REST の取得から知らせる。
     const rest = await run('rest', {

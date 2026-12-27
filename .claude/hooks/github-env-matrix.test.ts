@@ -228,12 +228,19 @@ async function checkout(profile: Profile, data: DataState): Promise<Checkout> {
                   {
                     databaseId: 1,
                     author: { login: 'reviewer' },
+                    authorAssociation: 'COLLABORATOR',
                     body: '境界の検証が抜けています',
                   },
                 ],
               },
               firstComment: {
-                nodes: [{ author: { login: 'reviewer' }, body: '境界の検証が抜けています' }],
+                nodes: [
+                  {
+                    author: { login: 'reviewer' },
+                    authorAssociation: 'COLLABORATOR',
+                    body: '境界の検証が抜けています',
+                  },
+                ],
               },
             },
           ]
