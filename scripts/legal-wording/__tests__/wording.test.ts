@@ -5,9 +5,9 @@ import {
   comparable,
   findWordingProblems,
   isRevisionStale,
-  missingConstants,
   readProse,
   readRevision,
+  startsWithDate,
 } from '../wording.ts';
 
 const markdown: LegalDocument = {
@@ -22,7 +22,7 @@ const found = (text: string, document: LegalDocument = markdown) =>
 
 describe('文面の読み取り', () => {
   test('Markdown は frontmatter を除き、元の行番号で返す', () => {
-    const prose = readProse(markdown, '---\ntitle: `d1_table`\n---\n\n# 方針\n取得します。\n');
+    const { prose } = readProse(markdown, '---\ntitle: `d1_table`\n---\n\n# 方針\n取得します。\n');
     expect(prose).toEqual([
       { line: 5, text: '# 方針' },
       { line: 6, text: '取得します。' },
@@ -40,7 +40,7 @@ describe('文面の読み取り', () => {
       "const NOTICE = '請求に応じます。';",
       'const after = "別の文言";',
     ].join('\n');
-    expect(readProse(inCode, source)).toEqual([
+    expect(readProse(inCode, source).prose).toEqual([
       { line: 5, text: '第1条' },
       { line: 5, text: '「"等"」を取得します。' },
       { line: 5, text: '続き' },
@@ -48,9 +48,12 @@ describe('文面の読み取り', () => {
     ]);
   });
 
-  test('設定した定数が無ければ、名前を返す', () => {
-    expect(missingConstants(inCode, 'const POLICY = ["a"];')).toEqual(['NOTICE']);
-    expect(readProse(inCode, 'const other = "a";')).toBeUndefined();
+  test('文面を読めなかった定数の名前を返す', () => {
+    expect(readProse(inCode, 'const POLICY = ["a"];').unread).toEqual(['NOTICE']);
+    expect(readProse(inCode, 'const POLICY = COMMON;\nconst NOTICE = "a";').unread).toEqual([
+      'POLICY',
+    ]);
+    expect(readProse(markdown, '').unread).toEqual(['policy.md']);
   });
 });
 
@@ -62,6 +65,7 @@ describe('実装の細部を指す語', () => {
     ['/poll で作った内容', ['/poll']],
     ['ブラウザごとに記録します。', ['ブラウザごと']],
     ['recorded for each browser', ['each browser']],
+    ['セッション毎に残します。', ['セッション毎']],
     ['180日間保存します。', ['180日']],
     ['kept for 90 days', ['90 days']],
   ])('%s', (text, expected) => {
@@ -72,7 +76,10 @@ describe('実装の細部を指す語', () => {
     '例えば、IP アドレス、Cookie 等の識別子、アクセス日時等を取得します。',
     '[問い合わせ先](https://example.com/a_b/token)',
     '{contact_email} と {{app_name}} へご連絡ください。',
-    '2026年12月27日に改定しました。',
+    '2026年12月27日に改定しました。施行日は12月27日です。',
+    '令和8年12月27日',
+    '窓口は support_team@example.com です。',
+    'ハッシュタグとキャッシュバック',
     '民法第548条の4と、個人情報保護法に従います。',
     'キャッシュレス決済に対応します。',
   ])('普通の文は通す: %s', (text) => {
@@ -106,6 +113,11 @@ describe('変わった文と改訂日', () => {
   test('改訂日の正本から値を読む', () => {
     expect(readRevision(markdown, "terms: '1', privacy: '2026-01-02-v1'")).toBe('2026-01-02-v1');
     expect(readRevision(markdown, 'privacy: next')).toBeUndefined();
+  });
+
+  test('日付で始まる値だけを、文面を変えた日と比べられるとみなす', () => {
+    expect(startsWithDate('2026-01-02-v1')).toBe(true);
+    expect(startsWithDate('2026年1月2日')).toBe(false);
   });
 
   test('同じ日の改訂の上に重ねる変更は、版を毎回変える文書だけで止める', () => {

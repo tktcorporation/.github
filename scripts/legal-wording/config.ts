@@ -4,9 +4,6 @@
  * 検査の本体は同期で配り、どの文書をどこから読むかだけをリポジトリごとに書く。打ち間違いで検査が黙って
  * 弱まらないよう、知らない項目と足りない項目は失敗にする。
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 export const CONFIG_PATH = '.config/legal-wording.json';
 
 /** 規則に当たるが、法令・プラットフォームの求めや方針書の決定で書く語句 */
@@ -18,7 +15,10 @@ export type LegalDocument = {
   readonly path: string;
   /** 文面を持つ TypeScript の定数。省くと、ファイル全体を Markdown の文面として読む */
   readonly constants?: readonly string[];
-  /** 画面に出る改訂日か版の正本。`pattern` は、値を 1 つ目の括弧で取り出す正規表現 */
+  /**
+   * 画面に出る改訂日か版の正本。`pattern` は、値を 1 つ目の括弧で取り出す正規表現。`everyChange` を付けない文書では、
+   * 文面を変えた日と比べるので、値は `YYYY-MM-DD` で始まる形にする
+   */
   readonly revision: {
     readonly path: string;
     readonly pattern: string;
@@ -97,10 +97,4 @@ export function parseConfig(source: string): LegalWordingConfig {
   const value: unknown = JSON.parse(source);
   check(value, 'config');
   return value as LegalWordingConfig;
-}
-
-/** 設定。検査を入れていないリポジトリやブランチでは undefined */
-export function loadConfig(root: string): LegalWordingConfig | undefined {
-  const path = join(root, CONFIG_PATH);
-  return existsSync(path) ? parseConfig(readFileSync(path, 'utf8')) : undefined;
 }

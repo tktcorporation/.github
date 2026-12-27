@@ -39,13 +39,7 @@ const copy = (policy: string, menu = '保存') =>
 const version = (value: string) =>
   write('versions.ts', `export const V = { privacy: "${value}" };\n`);
 
-const BASE = '閲覧の情報を取得します。';
-const PLAIN = '閲覧と操作の情報を取得します。';
-const DETAILED = '閲覧の情報を、ブラウザごとに取得します。';
-
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'legal-wording-'));
-  cpSync(SOURCE, join(root, 'scripts/legal-wording'), { recursive: true });
+const configure = ({ constant = 'POLICY', everyChange = true } = {}) =>
   write(
     '.config/legal-wording.json',
     JSON.stringify({
@@ -54,18 +48,30 @@ beforeEach(() => {
         {
           name: 'ポリシー',
           path: 'copy.ts',
-          constants: ['POLICY'],
-          revision: { path: 'versions.ts', pattern: 'privacy: "([^"]+)"', everyChange: true },
+          constants: [constant],
+          revision: { path: 'versions.ts', pattern: 'privacy: "([^"]+)"', everyChange },
         },
       ],
     }),
   );
+const commit = (message: string) => {
+  git('add', '-A');
+  git('commit', '-qm', message);
+};
+
+const BASE = '閲覧の情報を取得します。';
+const PLAIN = '閲覧と操作の情報を取得します。';
+const DETAILED = '閲覧の情報を、ブラウザごとに取得します。';
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'legal-wording-'));
+  cpSync(SOURCE, join(root, 'scripts/legal-wording'), { recursive: true });
+  configure();
   write(SKILL, '# スキル\n\n## 1 文ずつ確かめる\n\n細かすぎないか。\n\n## 次の節\n');
   copy(BASE);
   version('2026-01-01-v1');
   git('init', '-q', '-b', 'main');
-  git('add', '-A');
-  git('commit', '-qm', 'base');
+  commit('base');
   git('checkout', '-qb', 'topic');
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -108,7 +114,44 @@ describe('lint と CI', () => {
 
   test('文面の定数が無くなれば落ちる', () => {
     write('copy.ts', 'export const MENU = "保存";\n');
-    expect(check().err).toContain('copy.ts に POLICY がありません');
+    expect(check().err).toContain('文面（POLICY）を読めません');
+  });
+
+  test('文面の定数を改名した変更でも、base の文面と比べる', () => {
+    write('copy.ts', `export const TERMS = ["${PLAIN}"];\n`);
+    configure({ constant: 'TERMS' });
+    expect(check().err).toContain('2026-01-01-v1 のままです');
+  });
+
+  test('CI では PR の base と比べ、積み重ねた PR の版の上げ忘れを止める', () => {
+    copy(PLAIN);
+    version('2026-01-01-v2');
+    commit('lower');
+    git('update-ref', 'refs/remotes/origin/lower', 'HEAD');
+    copy(`${PLAIN}送信もします。`);
+    commit('upper');
+    expect(check().code).toBe(0);
+    const stacked = run(['env', 'GITHUB_BASE_REF=lower', 'node', 'scripts/legal-wording/cli.ts']);
+    expect(stacked.err).toContain('2026-01-01-v2 のままです');
+  });
+
+  test('版を毎回変えない文書は、文面を変えた日より古い改訂日で落とす', () => {
+    configure({ everyChange: false });
+    copy(PLAIN);
+    version('2026-01-01');
+    commit('policy');
+    expect(check().code).toBe(0);
+    git('branch', '-f', 'main', 'HEAD');
+    copy(`${PLAIN}送信もします。`);
+    commit('stale');
+    expect(check().err).toContain('2026-01-01 のままです');
+    version('2026年1月2日');
+    expect(check().err).toContain('YYYY-MM-DD で始まる値');
+  });
+
+  test('改訂日の正本から値を読めなければ落とす', () => {
+    write('versions.ts', 'export const V = {};\n');
+    expect(check().err).toContain('改訂日か版');
   });
 });
 
@@ -123,11 +166,33 @@ describe('コミット前', () => {
     expect(check('--staged').code).toBe(0);
   });
 
+  test('版の add し忘れを通さない', () => {
+    copy(PLAIN);
+    git('add', '-A');
+    version('2026-01-01-v2');
+    expect(check('--staged').err).toContain('2026-01-01-v1 のままです');
+  });
+
+  test('マージで取り込んだ文は、足した文に数えない', () => {
+    copy(BASE, 'こちらの変更');
+    commit('topic');
+    git('checkout', '-q', 'main');
+    copy(PLAIN);
+    version('2026-01-01-v2');
+    commit('main');
+    git('checkout', '-q', 'topic');
+    run(['git', 'merge', '--no-commit', 'main']);
+    copy(PLAIN, 'こちらの変更');
+    git('add', '-A');
+    const { code, out } = check('--staged');
+    expect(code).toBe(0);
+    expect(out).not.toContain('足した文');
+  });
+
   test('文面を変えないコミットでは何も出さない', () => {
     copy(PLAIN);
     version('2026-01-01-v2');
-    git('add', '-A');
-    git('commit', '-qm', 'policy');
+    commit('policy');
     copy(PLAIN, '保存する');
     git('add', '-A');
     expect(check('--staged')).toEqual({ code: 0, out: '', err: '' });
@@ -135,10 +200,8 @@ describe('コミット前', () => {
 });
 
 describe('エージェントのフック', () => {
-  const hook = () =>
-    run([process.execPath, 'scripts/legal-wording/hook.ts'], {
-      stdin: JSON.stringify({ cwd: root, tool_input: { command: 'cat copy.ts' } }),
-    }).out;
+  const hook = (input: object = { cwd: root, tool_input: { command: 'cat copy.ts' } }) =>
+    run([process.execPath, 'scripts/legal-wording/hook.ts'], { stdin: JSON.stringify(input) }).out;
 
   test('文面が変わった直後に 1 度だけ案内を出し、関係の無い文言の編集では出さない', () => {
     expect(hook()).toBe('');
@@ -147,6 +210,18 @@ describe('エージェントのフック', () => {
     expect(context).toContain('「ブラウザごと」');
     expect(context).toContain('細かすぎないか。');
     copy(DETAILED, '保存する');
+    expect(hook()).toBe('');
+  });
+
+  test('作業場所の外のリポジトリでも、編集したファイルから辿る', () => {
+    copy(DETAILED);
+    const file = { cwd: tmpdir(), tool_input: { file_path: join(root, 'copy.ts') } };
+    expect(hook(file)).toContain('「ブラウザごと」');
+  });
+
+  test('文面を読めないときは、その理由を 1 度だけ伝える', () => {
+    write('copy.ts', 'export const MENU = "保存";\n');
+    expect(hook()).toContain('を読めません');
     expect(hook()).toBe('');
   });
 

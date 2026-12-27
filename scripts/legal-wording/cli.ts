@@ -5,7 +5,8 @@
  *   node scripts/legal-wording/cli.ts --staged  これからコミットする中身を検査する。文面が HEAD と同じなら何も出さない（pre-commit 用）
  *   node scripts/legal-wording/cli.ts --guide   落とさず、案内だけを出す（エージェントのフック用。`hook.ts` が呼ぶ）
  *
- * base は、PR の base（CI では GITHUB_BASE_REF、手元では origin の default branch）と HEAD の分岐点。
+ * base は、PR の base（CI では GITHUB_BASE_REF、手元では origin の default branch）と HEAD の分岐点。積み重ねた PR を
+ * 手元で CI と同じに見るには、`GITHUB_BASE_REF=<下の PR のブランチ>` を付けて実行する。
  *
  * base から文面が変わっていれば、CI の外では、足した文と書き方の確かめ方も出す。書き方のスキルを読んでから
  * 文を書くまでに実装や文脈の要約が挟まると、書く時点で基準が文脈に残っていないため。lint とコミットでも出すのは、
@@ -14,15 +15,15 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONFIG_PATH, loadConfig, type LegalDocument } from './config.ts';
+import { CONFIG_PATH, parseConfig, type LegalDocument } from './config.ts';
 import {
   addedSentences,
   comparable,
   findWordingProblems,
   isRevisionStale,
-  missingConstants,
   readProse,
   readRevision,
+  startsWithDate,
 } from './wording.ts';
 
 const SKILL = '.claude/skills/legal-doc-writing/SKILL.md';
@@ -32,13 +33,10 @@ const CRITERIA_HEADING = '## 1 文ずつ確かめる';
 const SHOWN_SENTENCES = 8;
 
 const root = process.cwd();
-const config = loadConfig(root);
-if (!config) throw new Error(`${CONFIG_PATH} がありません。リポジトリの根で実行してください`);
-const { timeZone, documents } = config;
-
 const staged = process.argv.includes('--staged');
 const guideOnly = process.argv.includes('--guide');
 
+let timeZone = 'UTC';
 function git(...args: string[]): string | undefined {
   const result = spawnSync('git', args, {
     cwd: root,
@@ -55,10 +53,18 @@ function read(path: string): string {
   if (text === undefined) throw new Error(`${path} がコミットする中身にありません`);
   return text;
 }
-const proseAt = (ref: string, document: LegalDocument) => {
-  const source = git('show', `${ref}:${document.path}`);
-  return source === undefined ? undefined : readProse(document, source);
-};
+const config = parseConfig(read(CONFIG_PATH));
+timeZone = config.timeZone;
+
+/** 過去の版の文面と改訂日。文面を別の場所へ移した変更でも比べられるよう、その版の設定で読む */
+function versionAt(ref: string, document: LegalDocument) {
+  const past = git('show', `${ref}:${CONFIG_PATH}`);
+  const then = past === undefined ? undefined : parseConfig(past).documents;
+  const read = then?.find(({ name }) => name === document.name) ?? document;
+  const { prose } = readProse(read, git('show', `${ref}:${read.path}`) ?? '');
+  const revision = readRevision(read, git('show', `${ref}:${read.revision.path}`) ?? '');
+  return prose.length === 0 ? undefined : { prose, revision };
+}
 
 /** 分岐点。CI で辿れないときは、改訂日の検査が黙って消えないように止める */
 function mergeBase(): string | undefined {
@@ -101,34 +107,39 @@ const problems: string[] = [];
 const added: string[] = [];
 let changedFromHead = false;
 
-for (const document of documents) {
-  const source = read(document.path);
-  const missing = missingConstants(document, source);
-  if (missing.length > 0)
+for (const document of config.documents) {
+  const { prose: head, unread } = readProse(document, read(document.path));
+  if (unread.length > 0)
     throw new Error(
-      `${document.path} に ${missing.join('・')} がありません。文面を移したなら ${CONFIG_PATH} を直してください`,
+      `${document.path} から${document.name}の文面（${unread.join('・')}）を読めません。文面を移したなら ${CONFIG_PATH} を直してください`,
     );
-  const head = readProse(document, source) ?? [];
-  if (staged && comparable(proseAt('HEAD', document) ?? []) !== comparable(head))
+  if (staged && comparable(versionAt('HEAD', document)?.prose ?? []) !== comparable(head))
     changedFromHead = true;
   for (const { line, rule, text } of findWordingProblems(document, head))
     problems.push(
       `${document.path}:${line} ${document.name}の「${text}」は${rule}です。分類と目的で書き、細部はヘルプや画面の説明に移してください`,
     );
 
-  const before = base === undefined ? undefined : proseAt(base, document);
-  if (base === undefined || before === undefined || comparable(before) === comparable(head))
-    continue;
-  added.push(...addedSentences(before, head).map((sentence) => `${document.name}: ${sentence}`));
-  const { path, pattern } = document.revision;
+  const { path, pattern, everyChange } = document.revision;
   const current = readRevision(document, read(path));
-  const previous = readRevision(document, git('show', `${base}:${path}`) ?? '');
-  if (current === undefined)
-    problems.push(`${path} から${document.name}の改訂日か版（${pattern}）を読めません`);
-  else if (
-    previous !== undefined &&
+  if (current === undefined || (!everyChange && !startsWithDate(current))) {
+    const expected = everyChange
+      ? ''
+      : '。YYYY-MM-DD で始まる値にするか、everyChange を付けてください';
+    problems.push(`${path} から${document.name}の改訂日か版（${pattern}）を読めません${expected}`);
+    continue;
+  }
+
+  const before = base === undefined ? undefined : versionAt(base, document);
+  if (base === undefined || before === undefined || comparable(before.prose) === comparable(head))
+    continue;
+  // 取り込み中のマージでは、相手の側で足された文を、この変更で足した文に数えない
+  const known = [...before.prose, ...(versionAt('MERGE_HEAD', document)?.prose ?? [])];
+  added.push(...addedSentences(known, head).map((sentence) => `${document.name}: ${sentence}`));
+  if (
+    before.revision !== undefined &&
     isRevisionStale(document, {
-      base: previous,
+      base: before.revision,
       head: current,
       changedOn: changedOn(document.path, base),
     })

@@ -11,21 +11,18 @@ import { $ } from 'bun';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { loadConfig } from './config.ts';
+import { CONFIG_PATH, parseConfig } from './config.ts';
 import { comparable, readProse } from './wording.ts';
 
 const CLI = 'scripts/legal-wording/cli.ts';
 
-/** 今の文面の要約。検査を入れていない作業ツリーでは undefined、読めなければ毎回変わったとみなす */
-function wordingDigest(tree: string): string | undefined {
+/** 今の文面の要約。設定か文面を読めないときは理由を返し、同じ失敗を 1 度だけ伝える */
+function wordingDigest(tree: string): string {
+  const read = (path: string) => readFileSync(join(tree, path), 'utf8');
   try {
-    const config = loadConfig(tree);
-    if (!config) return undefined;
     const hash = createHash('sha256');
-    for (const document of config.documents)
-      hash.update(
-        `${comparable(readProse(document, readFileSync(join(tree, document.path), 'utf8')) ?? [])}\0`,
-      );
+    for (const document of parseConfig(read(CONFIG_PATH)).documents)
+      hash.update(`${comparable(readProse(document, read(document.path)).prose)}\0`);
     return hash.digest('hex');
   } catch (error) {
     return `読めません: ${error}`;
@@ -52,8 +49,9 @@ const from = edited ? dirname(isAbsolute(edited) ? edited : resolve(cwd, edited)
 
 const top = await $`git -C ${from} rev-parse --show-toplevel`.quiet().nothrow();
 const tree = top.exitCode === 0 ? top.stdout.toString().trim() : undefined;
-const digest = tree && existsSync(join(tree, CLI)) ? wordingDigest(tree) : undefined;
-if (tree && digest && (await wordingChanged(tree, digest))) {
+// 検査を入れていないリポジトリやブランチでは何もしない
+const checkable = tree && [CLI, CONFIG_PATH].every((path) => existsSync(join(tree, path)));
+if (checkable && (await wordingChanged(tree, wordingDigest(tree)))) {
   const run = await $`node ${CLI} --guide`.cwd(tree).quiet().nothrow();
   const additionalContext =
     run.exitCode === 0

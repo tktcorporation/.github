@@ -38,9 +38,14 @@
    }
    ```
 
+   ほかの定数を参照している文面は、参照先の定数も `constants` に並べる
+
 2. lint に `node scripts/legal-wording/cli.ts` を足す。CI では base との分岐点まで履歴を取る（`fetch-depth: 0`）
 3. git の pre-commit から `node scripts/legal-wording/cli.ts --staged` を呼ぶ
 4. `.claude/hooks/project/post-edit/legal-wording.ts` と `post-bash/legal-wording.ts` に、`hook.ts` を import するだけの
    スクリプトを置く
+
+積み重ねた PR では、CI は下の PR のブランチと比べ、手元では default branch と比べる。手元で CI と同じに見るには
+`GITHUB_BASE_REF=<下の PR のブランチ>` を付けて実行する。
 
 法令やプラットフォームの求めで書く語句が規則に当たるときは、文書の `exemptions` に理由を付けて足す。

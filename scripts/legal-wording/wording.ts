@@ -52,18 +52,21 @@ function constantProse(source: string, name: string): Prose[] | undefined {
   return found;
 }
 
-/** 文書の文面。設定した定数がどれも無ければ undefined */
-export function readProse(document: LegalDocument, source: string): Prose[] | undefined {
-  if (!document.constants) return markdownProse(source);
-  const found = document.constants.map((name) => constantProse(source, name));
-  return found.every((prose) => prose === undefined)
-    ? undefined
-    : found.flatMap((prose) => prose ?? []);
-}
-
-/** 設定した定数のうち、ソースに無いもの */
-export function missingConstants(document: LegalDocument, source: string): string[] {
-  return (document.constants ?? []).filter((name) => constantProse(source, name) === undefined);
+/**
+ * 文書の文面と、文面を読めなかった定数（Markdown なら `path`）。検査する文面が黙って空にならないよう、
+ * 呼び出し側は `unread` を失敗にする。
+ */
+export function readProse(
+  document: LegalDocument,
+  source: string,
+): { readonly prose: Prose[]; readonly unread: string[] } {
+  const parts = document.constants
+    ? document.constants.map((name) => ({ name, prose: constantProse(source, name) ?? [] }))
+    : [{ name: document.path, prose: markdownProse(source) }];
+  return {
+    prose: parts.flatMap(({ prose }) => prose),
+    unread: parts.filter(({ prose }) => prose.length === 0).map(({ name }) => name),
+  };
 }
 
 type WordingRule = {
@@ -79,7 +82,7 @@ const WORDING_RULES: readonly WordingRule[] = [
   {
     name: '保存や通信の方式の名前',
     pattern:
-      /(?<![\w-])(?:httpOnly|localStorage|sessionStorage|D1|KV|Durable Objects?|OAuth|CSRF|Webhooks?|SQL)(?![\w-])|トークン|ハッシュ|データベース|テーブル|キャッシュ(?!レス)|クエリ|(?<![\w-])(?:tokens?|databases?|hash(?:es|ed)?|cached?)(?![\w-])/giu,
+      /(?<![\w-])(?:httpOnly|localStorage|sessionStorage|D1|KV|Durable Objects?|OAuth|CSRF|Webhooks?|SQL)(?![\w-])|トークン|ハッシュ(?!タグ)|データベース|テーブル|キャッシュ(?!レス|バック)|クエリ|(?<![\w-])(?:tokens?|databases?|hash(?:es|ed)?|cached?)(?![\w-])/giu,
   },
   {
     name: 'コードの書き方・コマンド名・内部の名前',
@@ -89,7 +92,7 @@ const WORDING_RULES: readonly WordingRule[] = [
   {
     name: '記録や操作の単位',
     pattern:
-      /(?:ブラウザー?|端末|デバイス|タブ|セッション|ページ|ボタン|画面|操作)(?:ごと|単位)|(?<![\w-])(?:per[ -]|each )(?:browser|device|tab|session|page|button|screen|action)(?![\w-])/giu,
+      /(?:ブラウザー?|端末|デバイス|タブ|セッション|ページ|ボタン|画面|操作)(?:ごと|毎|単位)|(?<![\w-])(?:per[ -]|each )(?:browser|device|tab|session|page|button|screen|action)(?![\w-])/giu,
   },
   {
     name: '期間の数字',
@@ -105,11 +108,12 @@ export type WordingProblem = {
   readonly text: string;
 };
 
-/** 西暦の日付（施行日など）。期間ではないので、期間の規則に掛けない */
+/** 日付（施行日など）。期間ではないので、期間の規則に掛けない */
 const CALENDAR_DATE =
-  /[0-9０-９]{4}\s*年(?:\s*[0-9０-９]{1,2}\s*月(?:\s*[0-9０-９]{1,2}\s*日)?)?/gu;
-/** リンク先と、値の差し込み。文面ではない */
-const NOT_PROSE = /\]\([^)\s]*\)|\{\{?\w+\}?\}|https?:\/\/[\x21-\x7e]+/gu;
+  /(?:[0-9０-９]{4}|(?:令和|平成)\s*(?:元|[0-9０-９]{1,2}))\s*年(?:\s*[0-9０-９]{1,2}\s*月(?:\s*[0-9０-９]{1,2}\s*日)?)?|[0-9０-９]{1,2}\s*月\s*[0-9０-９]{1,2}\s*日/gu;
+/** リンク先、値の差し込み、メールアドレス。文面ではない */
+const NOT_PROSE =
+  /\]\([^)\s]*\)|\{\{?\w+\}?\}|https?:\/\/[\x21-\x7e]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/gu;
 
 export function findWordingProblems(
   document: Pick<LegalDocument, 'forbidsDurations' | 'exemptions'>,
@@ -153,6 +157,9 @@ export const comparable = (prose: readonly Prose[]) =>
 /** 改訂日か版の正本のソースから、値を読む */
 export const readRevision = (document: LegalDocument, source: string): string | undefined =>
   new RegExp(document.revision.pattern, 'u').exec(source)?.[1];
+
+/** 文面を変えた日と比べられる形か */
+export const startsWithDate = (revision: string) => /^\d{4}-\d{2}-\d{2}(?!\d)/u.test(revision);
 
 /**
  * 文面を変えたのに、改訂日や版が古いままか。base から動かしていれば、マージまでに日が経っても問わない。
