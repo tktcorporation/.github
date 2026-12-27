@@ -24,6 +24,12 @@ export type Expression = At &
     | {
         readonly type: 'ObjectProperty';
         readonly computed: boolean;
+        readonly key:
+          | { readonly type: 'Identifier'; readonly name: string }
+          | {
+              readonly type: 'StringLiteral' | 'NumericLiteral';
+              readonly value: string | number;
+            };
         readonly value: Expression;
       }
     | { readonly type: 'SpreadElement'; readonly argument: Expression }

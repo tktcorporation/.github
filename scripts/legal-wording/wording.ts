@@ -58,64 +58,83 @@ function readConstants(path: string, source: string): Map<string, Expression> {
   return constants;
 }
 
+/** 定数の値。表示されうる値（文字列・数値・真偽値・null）は、宣言した行と、文字列にした形で持つ */
+type Value =
+  | { readonly kind: 'text'; readonly prose: Prose }
+  | { readonly kind: 'array'; readonly items: readonly Value[] }
+  | { readonly kind: 'object'; readonly fields: Readonly<Record<string, Value>> };
+
 /**
- * 値に含まれる文面を、出てくる順に返す。キーの名前、型、コメント、引用符の種類は含まない。参照する定数は、その位置に
- * 展開する。文を定数へ切り出すだけなら同じ文面のままで、参照を外す・並べ替える変更は違う文面になる。
+ * 式を、JavaScript が作るのと同じ値にする。型の注記は外し、参照は宣言の値をたどる。コードは実行しない。
  *
  * 読める形だけを挙げ、ほかの形は止める。飛ばすと、文面が変わっても見落とすため。
  */
-function proseOf(
+function valueOf(
   node: Expression,
   constants: ReadonlyMap<string, Expression>,
   within: readonly string[],
-): Prose[] {
+): Value {
   const { line } = node.loc.start;
-  const read = (part: Expression) => proseOf(part, constants, within);
-  /** 文に埋め込む値。複数の文面を持つ配列などは、つなぎ方が表示と違うので読まない */
-  const inline = (part: Expression) => {
-    const [only, ...others] = read(part);
-    if (!only || others.length > 0) throw new Unreadable(part);
-    return only.text;
-  };
+  const read = (part: Expression) => valueOf(part, constants, within);
+  const text = (value: string): Value => ({ kind: 'text', prose: { line, text: value } });
   switch (node.type) {
     case 'StringLiteral':
     case 'NumericLiteral':
     case 'BooleanLiteral':
-      return [{ line, text: String(node.value) }];
+      return text(String(node.value));
     case 'NullLiteral':
-      return [{ line, text: 'null' }];
+      return text('null');
     case 'TemplateLiteral': {
-      const { quasis, expressions } = node;
-      const text = quasis.map(({ value }, at) => {
-        const embedded = expressions[at];
-        return value.cooked + (embedded ? inline(embedded) : '');
+      const embedded = node.expressions.map((part) => {
+        const value = read(part);
+        if (value.kind !== 'text') throw new Unreadable(part);
+        return value.prose.text;
       });
-      return [{ line, text: text.join('') }];
+      return text(node.quasis.map(({ value }, at) => value.cooked + (embedded[at] ?? '')).join(''));
     }
-    case 'ArrayExpression':
-      return node.elements.flatMap((element) => {
-        if (element) return read(element);
-        throw new Unreadable(`${line} 行目からの配列の、空の要素`);
+    case 'ArrayExpression': {
+      const items = node.elements.flatMap((element) => {
+        if (!element) throw new Unreadable(`${line} 行目からの配列の、空の要素`);
+        if (element.type !== 'SpreadElement') return [read(element)];
+        const spread = read(element.argument);
+        if (spread.kind !== 'array') throw new Unreadable(element);
+        return spread.items;
       });
-    case 'ObjectExpression':
-      return node.properties.flatMap(read);
-    case 'SpreadElement':
-      return read(node.argument);
+      return { kind: 'array', items };
+    }
+    case 'ObjectExpression': {
+      const fields = node.properties.flatMap((property): (readonly [string, Value])[] => {
+        if (property.type === 'ObjectProperty' && !property.computed) {
+          const { key, value } = property;
+          return [[String(key.type === 'Identifier' ? key.name : key.value), read(value)]];
+        }
+        const spread = property.type === 'SpreadElement' ? read(property.argument) : undefined;
+        if (spread?.kind !== 'object') throw new Unreadable(property);
+        return Object.entries(spread.fields);
+      });
+      return { kind: 'object', fields: Object.fromEntries(fields) };
+    }
     case 'TSAsExpression':
     case 'TSSatisfiesExpression':
     case 'TSNonNullExpression':
       return read(node.expression);
-    case 'ObjectProperty':
-      if (!node.computed) return read(node.value);
-      break;
     case 'Identifier': {
       const value = constants.get(node.name);
       if (value && !within.includes(node.name))
-        return proseOf(value, constants, [...within, node.name]);
+        return valueOf(value, constants, [...within, node.name]);
       break;
     }
   }
   throw new Unreadable(node);
+}
+
+/**
+ * 値に含まれる文面を、並びの順に返す。キーの名前は含まない。文を定数へ切り出すだけなら同じ文面のままで、参照を外す・
+ * 並べ替える変更は違う文面になる。
+ */
+function proseOf(value: Value): Prose[] {
+  if (value.kind === 'text') return [value.prose];
+  return (value.kind === 'array' ? value.items : Object.values(value.fields)).flatMap(proseOf);
 }
 
 /**
@@ -134,7 +153,7 @@ export function readProse(
     const constants = readConstants(document.path, file);
     const parts = document.constants.map((name) => {
       const value = constants.get(name);
-      const prose = value ? proseOf(value, constants, [name]) : [];
+      const prose = value ? proseOf(valueOf(value, constants, [name])) : [];
       if (prose.length === 0) throw new Unreadable(`文面の無い定数 ${name}`);
       return prose;
     });

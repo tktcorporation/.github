@@ -73,6 +73,25 @@ describe('文面の読み取り', () => {
     expect(texts(one)).toBe(texts(other));
   });
 
+  // 読み取った文面が、実際に動かした値とずれていないこと。ずれると、表示が変わっても同じ文面に見える
+  test.each([
+    '["a", ...LIST, `${COUNT}日、${LIST_ITEM}、${true}、${null}`]',
+    '[{ ...ITEM, title: "上書き" }, { title: "先", ...ITEM }, { title: "重複", title: "後" }]',
+    '[{ 2: "二", 1: "一", "b": "ビー" }, "改\\n行\\u3042", `折り\n返し`, 1_000, 0x10, 1e21]',
+    '[[["入れ子"]], { a: { b: ["c"] } }, "月額${plus}"]',
+  ])('実際の値と同じ文面を読む: %s', (policy) => {
+    const declared =
+      'const LIST = ["x", "y"]; const COUNT = 30; const LIST_ITEM = "z"; const ITEM = { title: "元", body: "本文" };';
+    const flat = (value: unknown): string[] =>
+      typeof value === 'object' && value !== null
+        ? Object.values(value).flatMap(flat)
+        : [String(value)];
+    const { prose, unread } = read(policy, declared);
+    expect(unread).toBeUndefined();
+    const actual: unknown = new Function(`${declared} return ${policy};`)();
+    expect(prose.map(({ text }) => text)).toEqual(flat(actual));
+  });
+
   test.each([
     ['参照を外す', '["a", NOTICE]', '["a"]'],
     ['並べ替え', '["a", NOTICE]', '[NOTICE, "a"]'],
@@ -97,7 +116,10 @@ describe('文面の読み取り', () => {
     ['定数のキー', '[NOTICE.mail]', 'const NOTICE = { mail: "a" };', '行目の NOTICE.mail'],
     ['関数の呼び出し', '["a", contact("b")]', undefined, 'contact("b")'],
     ['計算', '[`${1 + 2}日`]', undefined, '1 + 2'],
-    ['文に埋め込んだ配列', '[`${NOTICE}`]', 'const NOTICE = ["a", "b"];', '行目の NOTICE'],
+    ['文に埋め込んだ配列', '[`${NOTICE}`]', 'const NOTICE = ["a"];', '行目の NOTICE'],
+    ['文に埋め込んだオブジェクト', '[`${{ text: "a" }}`]', undefined, '{ text: "a" }'],
+    ['配列でない値の展開', '[...NOTICE]', undefined, '...NOTICE'],
+    ['メソッド', '[{ get a() { return "b"; } }]', undefined, 'get a()'],
     ['条件式', '[open ? "a" : "b"]', undefined, 'open ? "a"'],
     ['空の要素', '["a", , "b"]', undefined, '空の要素'],
     ['文面の無い定数', '[]', undefined, 'POLICY'],
