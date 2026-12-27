@@ -126,7 +126,7 @@ async function stackNote(
     case 'not_stacked':
       return `base のブランチ ${pr.baseRef} に open な PR が無いので、stack には登録していません。`;
     case 'failed':
-      return `1 回のマージで ${defaultBranch} に入る stack になったことを確かめられませんでした。原因を直すか、直せなければ下から 1 本ずつ ${defaultBranch} へマージします: ${result.reason}`;
+      return `1 回のマージで ${defaultBranch} に入る stack になったことを確かめられませんでした。${result.reason} まとめてマージできない間は、いちばん下の PR の base が ${defaultBranch} であることを確かめてから、下から 1 本ずつマージします。`;
   }
 }
 

@@ -9,7 +9,7 @@
     {
       "id": "PR 作成",
       "pattern": "(?:PR|pr|プルリク)\\s*(?:を|も)?\\s*(?:作|出し|つくっ|立て)|gh\\s*pr\\s*create",
-      "context": "互いに依存する変更や競合しそうな変更は、1 本ずつ読める大きさの PR に分けて縦に積み、いちばん上の 1 本をマージすれば全部入る形で渡す。`.claude/hooks/create-pr.ts --base <下の PR のブランチ>` で作ると GitHub の stack に登録される。stack は履歴が一直線でないとマージできないので、下の PR や default branch が進んだら merge commit を作らず、上のブランチを下から順に rebase して `--force-with-lease` で push する。本人には、マージする PR としていちばん上の 1 本だけを示す。gh を使えないなどで登録できなかったときは、いちばん上をマージしても default branch に入らないので、下から 1 本ずつマージする順を示す。マージできる状態になったら、Draft から Ready for review へ自分で切り替える。UI を変える PR には、実際の画面のスクリーンショット（動きが大事なら動画）を貼る。"
+      "context": "互いに依存する変更や競合しそうな変更は、1 本ずつ読める大きさの PR に分けて縦に積み、いちばん上の 1 本をマージすれば全部入る形で渡す。`.claude/hooks/create-pr.ts --base <下の PR のブランチ>` で作ると GitHub の stack に登録される。stack は履歴が一直線でないとマージできないので、下の PR や default branch が進んだら merge commit を作らず、上のブランチを下から順に rebase して `--force-with-lease` で push する。本人には、マージする PR としていちばん上の 1 本だけを示す。gh を使えないなどで登録できなかったときは、いちばん上をマージしても default branch に入らないので、いちばん下の PR の base が default branch であることを確かめ、下から 1 本ずつマージする順を示す。マージできる状態になったら、Draft から Ready for review へ自分で切り替える。UI を変える PR には、実際の画面のスクリーンショット（動きが大事なら動画）を貼る。"
     },
     {
       "id": "インフラ・設定の変更",

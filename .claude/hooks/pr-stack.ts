@@ -64,7 +64,7 @@ export async function joinStack(
       : null;
     return stack === null || stack.baseRef === defaultBranch
       ? stack
-      : `#${number} の stack の土台が ${stack.baseRef} なので、いちばん上の PR をマージしても ${defaultBranch} には入りません。いちばん下の PR の base を ${defaultBranch} に直し、stack を作り直してください。`;
+      : `#${number} の stack の土台が ${stack.baseRef} なので、いちばん上の PR をマージしても ${defaultBranch} には入りません。stack を解除し、いちばん下の PR の base を ${defaultBranch} に直してから登録し直してください。`;
   };
   const submit = async (path: string, numbers: number[]): Promise<StackResult> => {
     const saved = await api(path, { pull_requests: numbers });
