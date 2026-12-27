@@ -80,7 +80,10 @@ export function readProse(
   const parts = listed
     ? listed.map((name) => ({ name, ...readConstant(source, name) }))
     : [{ name: document.path, prose: markdownProse(source), references: [] }];
-  const empty = parts.filter(({ prose }) => prose.length === 0).map(({ name }) => name);
+  // ほかの定数を並べただけの定数は文字列を持たない。並べた先は unlisted で確かめる
+  const empty = parts
+    .filter(({ prose, references }) => prose.length === 0 && references.length === 0)
+    .map(({ name }) => name);
   const unlisted = parts
     .flatMap(({ references }) => references)
     .filter((name) => !listed?.includes(name));

@@ -63,6 +63,15 @@ describe('文面の読み取り', () => {
     expect(readProse(markdown, '').unread).toEqual(['policy.md']);
   });
 
+  test('ほかの定数を並べただけの定数は、並べた先を読む', () => {
+    const source = 'const NOTICE = ["取得します"];\nconst POLICY = [NOTICE];';
+    expect(readProse(inCode, source)).toEqual({
+      prose: [{ line: 1, text: '取得します' }],
+      unread: [],
+    });
+    expect(readProse({ ...inCode, constants: ['POLICY'] }, source).unread).toEqual(['NOTICE']);
+  });
+
   test('コメントに残した古い宣言ではなく、今の定数を読む', () => {
     const source = '/*\nexport const POLICY = ["前の文"];\n*/\nexport const POLICY = ["今の文"];';
     expect(readProse({ ...inCode, constants: ['POLICY'] }, source)).toEqual({

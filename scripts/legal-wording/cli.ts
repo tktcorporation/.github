@@ -168,7 +168,7 @@ for (const document of config.documents) {
   const { prose: head, unread } = readProse(document, read(document.path));
   if (unread.length > 0)
     throw new Error(
-      `${document.path} から${document.name}の文面（${unread.join('・')}）を読めません。文面を持つ定数は、参照先も含めてこのファイルの中で宣言し（import した定数は読めません）、${CONFIG_PATH} の constants に並べてください`,
+      `${document.path} から${document.name}の文面（${unread.join('・')}）を読めません。文面を持つ定数は、参照先も含めてこのファイルの中で宣言し（import した定数と数値の定数は読めません）、${CONFIG_PATH} の constants に並べてください`,
     );
   const unchanged = (ref: string) =>
     comparable(versionAt(ref, document)?.prose ?? []) === comparable(head);
