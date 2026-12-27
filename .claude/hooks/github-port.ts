@@ -16,6 +16,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isRecord, originRepository } from './hook-utils.ts';
+import { joinStack } from './pr-stack.ts';
+import type { StackApi, StackResult } from './pr-stack.ts';
 
 /** gh を 1 回実行した結果。実行ファイルが見つからないことは終了コードと区別する。 */
 export type GhOutcome =
@@ -110,6 +112,14 @@ export interface GitHubPort {
    * （この Port の findOpenPullRequest は結果を使い回すので、確かめるときは Port を作り直す）。
    */
   createPullRequest(request: PullRequestRequest): Promise<Fetched<CreatedPullRequest>>;
+  /**
+   * PR を、base のブランチの PR と同じ GitHub の stack に入れる（pr-stack.ts）。base のブランチに
+   * open な PR が無ければ何もしない。失敗しても PR そのものは変わらない。
+   */
+  joinStack(
+    pr: { number: number; baseRef: string },
+    defaultBranch: string,
+  ): Promise<Fetched<StackResult>>;
   /** origin のリポジトリを REST で読めるか。読めれば `owner/repo` の正式名。 */
   probeRest(): Promise<Fetched<string>>;
   /** GraphQL の問い合わせが通るか。通ればログイン名。 */
@@ -412,6 +422,25 @@ export function createGitHubPort(tree: string, runner: GhRunner = runGh): GitHub
     return { kind: 'ok', value: pages.flat() };
   }
 
+  /**
+   * JSON を本文にした POST。本文は引数に載せずファイルから渡す。`-f`/`-F` は値の先頭の `@` を
+   * ファイル参照として読むなど本文の内容で解釈が変わるので、要求全体を JSON にして --input で渡す。
+   */
+  async function restPost(
+    context: RepositoryContext,
+    path: string,
+    body: unknown,
+  ): Promise<GhOutcome> {
+    const directory = await mkdtemp(join(tmpdir(), 'gh-post-'));
+    const input = join(directory, 'request.json');
+    const target = `repos/${context.owner}/${context.repo}/${path}`;
+    return writeFile(input, JSON.stringify(body))
+      .then(() =>
+        runner(['api', target, '-X', 'POST', '--input', input, ...context.hostArgs], tree),
+      )
+      .finally(() => rm(directory, { recursive: true, force: true }));
+  }
+
   const port: GitHubPort = {
     target: lazy(async (): Promise<Fetched<RepositoryTarget>> => {
       const resolved = await repository();
@@ -425,26 +454,7 @@ export function createGitHubPort(tree: string, runner: GhRunner = runGh): GitHub
       if (resolved.kind !== 'ok') return resolved;
       const context = resolved.value;
       const action = `${context.owner}/${context.repo} への PR の作成結果`;
-      // 本文は引数に載せずファイルから渡す。`-f`/`-F` は値の先頭の `@` をファイル参照として読むなど
-      // 本文の内容で解釈が変わるので、要求全体を JSON にして --input で渡す。
-      const directory = await mkdtemp(join(tmpdir(), 'gh-create-pr-'));
-      const input = join(directory, 'request.json');
-      const outcome = await writeFile(input, JSON.stringify(request))
-        .then(() =>
-          runner(
-            [
-              'api',
-              `repos/${context.owner}/${context.repo}/pulls`,
-              '-X',
-              'POST',
-              '--input',
-              input,
-              ...context.hostArgs,
-            ],
-            tree,
-          ),
-        )
-        .finally(() => rm(directory, { recursive: true, force: true }));
+      const outcome = await restPost(context, 'pulls', request);
       if (outcome.kind !== 'exited' || outcome.exitCode !== 0) return failure(outcome, action);
       const created = createdPullRequest(parseJson(outcome.stdout));
       if (!created)
@@ -454,6 +464,28 @@ export function createGitHubPort(tree: string, runner: GhRunner = runGh): GitHub
           'PR の番号・URL・head・base を応答から読み取れません',
         );
       return { kind: 'ok', value: created };
+    },
+
+    joinStack: async (pr, defaultBranch): Promise<Fetched<StackResult>> => {
+      const resolved = await repository();
+      if (resolved.kind !== 'ok') return resolved;
+      const context = resolved.value;
+      const api: StackApi = async (path, body) => {
+        const outcome =
+          body === undefined
+            ? await runner(
+                ['api', `repos/${context.owner}/${context.repo}/${path}`, ...context.hostArgs],
+                tree,
+              )
+            : await restPost(context, path, body);
+        if (outcome.kind !== 'exited' || outcome.exitCode !== 0)
+          return {
+            kind: 'failed',
+            reason: failure(outcome, `PR #${pr.number} の stack への登録`).reason,
+          };
+        return { kind: 'ok', value: parseJson(outcome.stdout) };
+      };
+      return { kind: 'ok', value: await joinStack(api, pr, context.owner, defaultBranch) };
     },
 
     probeRest: lazy(async (): Promise<Fetched<string>> => {

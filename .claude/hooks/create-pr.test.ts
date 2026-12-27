@@ -390,7 +390,7 @@ describe('作成の前提', () => {
       ]);
       expect(result.code).toBe(EXIT_CODE.refused);
       expect(result.stderr).toContain('git fetch --unshallow origin');
-      expect(result.stderr).not.toContain('マージかリベース');
+      expect(result.stderr).not.toContain('の上に rebase して');
       expect(result.calls.filter((call) => call.includes('-X POST'))).toEqual([]);
     },
     CASE_TIMEOUT_MS,
@@ -577,4 +577,108 @@ describe('引数', () => {
       expect(parseArgs(argv).kind).toBe(ok ? 'ok' : 'usage');
     });
   }
+});
+
+describe('積み重ねた PR の stack への登録', () => {
+  /** 作成した後だけ、base のブランチの PR #6 が検索で見つかる。 */
+  const lowerPull = (repo: FakeGitHubCheckout): Record<string, string> => ({
+    FAKE_GH_CREATED: createdResponse(repo.sha, 'stack'),
+    FAKE_GH_CREATE_MARK: join(repo.cwd, '.git', 'created'),
+    FAKE_GH_PULLS_AFTER_CREATE: JSON.stringify([pullRow(6)]),
+  });
+
+  test(
+    '下の PR と同じ stack に登録し、どの PR をマージすれば全部入るかを示す',
+    async () => {
+      const repo = await stackedCheckout();
+      const result = await run(
+        repo,
+        'rest-only',
+        {
+          ...lowerPull(repo),
+          FAKE_GH_STACKED: JSON.stringify({
+            number: 90,
+            base: { ref: 'main' },
+            open: true,
+            pull_requests: [{ number: 6 }, { number: 7 }],
+          }),
+        },
+        ['--base', 'stack'],
+      );
+      expect({ code: result.code, stdout: result.stdout.trim() }).toEqual({
+        code: EXIT_CODE.created,
+        stdout: NEW_PR,
+      });
+      expect(result.stderr).toContain('下から #6 → #7');
+      expect(result.stderr).toContain('#7 をマージすると、下の PR もまとめて入ります');
+      expect(
+        result.calls.some((call) => call.startsWith('api repos/owner/repo/stacks -X POST')),
+      ).toBe(true);
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  test(
+    '登録に失敗しても PR の作成は成功として返し、理由を示す',
+    async () => {
+      const repo = await stackedCheckout();
+      const result = await run(repo, 'rest-only', lowerPull(repo), ['--base', 'stack']);
+      expect({ code: result.code, stdout: result.stdout.trim() }).toEqual({
+        code: EXIT_CODE.created,
+        stdout: NEW_PR,
+      });
+      expect(result.stderr).toContain(
+        '1 回のマージで main に入る stack になったことを確かめられませんでした',
+      );
+      expect(result.stderr).toContain('HTTP 422');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  const stackedResponse = JSON.stringify({
+    number: 90,
+    base: { ref: 'main' },
+    open: true,
+    pull_requests: [{ number: 6 }, { number: 42 }],
+  });
+
+  test(
+    '同じ head の PR が既にあれば、作らずにその PR を stack に登録する',
+    async () => {
+      const repo = await stackedCheckout();
+      const result = await run(
+        repo,
+        'rest-only',
+        {
+          FAKE_GH_PULLS: JSON.stringify([pullRow(42, repo.sha, 'stack')]),
+          FAKE_GH_STACKS: `[${stackedResponse}]`,
+        },
+        ['--base', 'stack'],
+      );
+      expect(result.code).toBe(EXIT_CODE.exists);
+      expect(result.stderr).toContain('下から #6 → #42');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  test(
+    '作成の応答が途絶えた後に見つけた PR も stack に登録する',
+    async () => {
+      const repo = await stackedCheckout();
+      const result = await run(
+        repo,
+        'rest-only',
+        {
+          FAKE_GH_CREATE_ERROR: '1',
+          FAKE_GH_CREATE_MARK: join(repo.cwd, '.git', 'created'),
+          FAKE_GH_PULLS_AFTER_CREATE: JSON.stringify([pullRow(42, repo.sha, 'stack')]),
+          FAKE_GH_STACKS: `[${stackedResponse}]`,
+        },
+        ['--base', 'stack'],
+      );
+      expect(result.code).toBe(EXIT_CODE.created);
+      expect(result.stderr).toContain('下から #6 → #42');
+    },
+    CASE_TIMEOUT_MS,
+  );
 });

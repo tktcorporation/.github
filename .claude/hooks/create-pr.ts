@@ -15,6 +15,9 @@
  * 作成の前に、PR 作成ゲート（pr-review-gate.ts の checkPrTarget）と同じ判定で、リモートの head の SHA に
  * 収束の証跡があることと、base が default branch か積み重ねた PR の下のブランチの条件を満たすことを
  * 確かめる。同じ head の open な PR が既にあれば作らずに返し、その PR の base が指定と違えば理由に書く。
+ * base を別の PR のブランチにしたときは、作った PR（既にあればその PR）を GitHub の stack に登録し、
+ * いちばん上の PR のマージで下の PR もまとめて入るようにする（pr-stack.ts）。登録できなくても終了コードは
+ * 変えず、理由を標準エラーに書く。
  * 作成の要求は GitHub に届いた後で応答が途絶えることがあるので、失敗したら再試行せずに同じ head の
  * open な PR を探し直し、実在を確かめてから結果を返す。
  *
@@ -32,9 +35,10 @@
  */
 import { readFile } from 'node:fs/promises';
 import { createGitHubPort, runGh } from './github-port.ts';
-import type { GhRunner, OpenPullRequest } from './github-port.ts';
+import type { GhRunner, GitHubPort, OpenPullRequest } from './github-port.ts';
 import { workingTree } from './hook-utils.ts';
 import { checkPrTarget } from './pr-review-gate.ts';
+import type { StackResult } from './pr-stack.ts';
 
 interface CreatePrOptions {
   title: string;
@@ -106,6 +110,26 @@ function mismatch(
   return problems.length === 0 ? null : problems.join('、');
 }
 
+/** base が別の PR のブランチなら stack に登録し、結果を利用者へ示す文にする。登録の対象でなければ空。 */
+async function stackNote(
+  port: GitHubPort,
+  pr: { number: number; baseRef: string },
+  defaultBranch: string,
+): Promise<string> {
+  if (pr.baseRef === defaultBranch) return '';
+  const joined = await port.joinStack(pr, defaultBranch);
+  const result: StackResult =
+    joined.kind === 'ok' ? joined.value : { kind: 'failed', reason: joined.reason };
+  switch (result.kind) {
+    case 'stacked':
+      return `stack に登録済みです（下から ${result.pullRequests.map((n) => `#${n}`).join(' → ')}）。#${result.pullRequests.at(-1)} をマージすると、下の PR もまとめて入ります。`;
+    case 'not_stacked':
+      return `base のブランチ ${pr.baseRef} に open な PR が無いので、stack には登録していません。`;
+    case 'failed':
+      return `1 回のマージで ${defaultBranch} に入る stack になったことを確かめられませんでした。${result.reason} まとめてマージできない間は、いちばん下の PR の base が ${defaultBranch} であることを確かめてから、下から 1 本ずつマージします。`;
+  }
+}
+
 /** `cwd` のチェックアウトから PR を作る。`runner` は gh の実行（テストは差し替える）。 */
 async function createReviewedPullRequest(
   options: CreatePrOptions,
@@ -147,10 +171,12 @@ async function createReviewedPullRequest(
       baseRef === base
         ? ''
         : ` その PR の base は ${baseRef ?? '不明'} で、指定した base（${base}）と異なります。base を変えるなら、その PR の base を GitHub で変更してください。`;
+    const stacked =
+      baseRef === base ? await stackNote(port, { number, baseRef }, defaultBranch) : '';
     return {
       kind: 'exists',
       url,
-      reason: `${owner}/${repo} のブランチ ${branch} には open な PR #${number} が既にあるので、作成していません。${baseNote}`,
+      reason: `${owner}/${repo} のブランチ ${branch} には open な PR #${number} が既にあるので、作成していません。${baseNote}${stacked}`,
     };
   }
 
@@ -163,13 +189,14 @@ async function createReviewedPullRequest(
   });
   if (created.kind === 'ok') {
     const problem = mismatch(created.value, expected);
-    return problem === null
-      ? { kind: 'created', url: created.value.url }
-      : {
-          kind: 'unverified',
-          url: created.value.url,
-          reason: `PR #${created.value.number} は作成されましたが、${problem}で、レビューを確かめた内容と一致しません。PR の head と base を GitHub で確かめてください。`,
-        };
+    if (problem !== null)
+      return {
+        kind: 'unverified',
+        url: created.value.url,
+        reason: `PR #${created.value.number} は作成されましたが、${problem}で、レビューを確かめた内容と一致しません。PR の head と base を GitHub で確かめてください。`,
+      };
+    const note = await stackNote(port, created.value, defaultBranch);
+    return { kind: 'created', url: created.value.url, ...(note ? { note } : {}) };
   }
 
   // 要求が届いた後で失敗したなら PR は作られている。結果を使い回さない新しい Port で探し直す。
@@ -184,7 +211,14 @@ async function createReviewedPullRequest(
       url: null,
       reason: `作成の要求が失敗し（${created.reason}）、PR が作られたかも確かめられません（${recheck.reason}）。再実行する前に、${owner}/${repo} にブランチ ${branch} の open な PR が無いことを GitHub で確かめてください。`,
     };
-  return foundAfterFailure(recheck.pullRequest, expected, created.reason);
+  const outcome = foundAfterFailure(recheck.pullRequest, expected, created.reason);
+  if (outcome.kind !== 'created') return outcome;
+  const stacked = await stackNote(
+    port,
+    { number: recheck.pullRequest.number, baseRef: base },
+    defaultBranch,
+  );
+  return { ...outcome, note: `${outcome.note ?? ''}${stacked}` };
 }
 
 function foundAfterFailure(
