@@ -24,7 +24,8 @@ function wordingDigest(tree: string): string {
     const hash = createHash('sha256');
     for (const document of parseConfig(read(CONFIG_PATH)).documents) {
       const { prose, unread } = readProse(document, read(document.path));
-      hash.update(`${comparable(prose)}\0${unread ?? ''}\0`);
+      // 行番号は除く。読めない所が残っている間、無関係な行の増減で同じ失敗を伝え直さないため
+      hash.update(`${comparable(prose)}\0${unread?.replace(/\d+/gu, '') ?? ''}\0`);
     }
     return hash.digest('hex');
   } catch (error) {

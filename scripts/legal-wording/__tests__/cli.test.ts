@@ -437,6 +437,8 @@ describe('エージェントのフック', () => {
     expect(hook()).toBe('');
     write('copy.ts', `export const POLICY = ["${BASE}", extra()];\n`);
     expect(hook()).toContain('CallExpression');
+    write('copy.ts', `// 無関係な行\nexport const POLICY = ["${BASE}", extra()];\n`);
+    expect(hook()).toBe('');
   });
 
   test('設定の無いリポジトリでは何もしない', () => {
