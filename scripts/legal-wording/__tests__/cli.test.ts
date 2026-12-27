@@ -135,6 +135,7 @@ describe('lint と CI', () => {
     expect(check().code).toBe(0);
     const stacked = run(['env', 'GITHUB_BASE_REF=lower', 'node', 'scripts/legal-wording/cli.ts']);
     expect(stacked.err).toContain(`${TODAY}-v1 です`);
+    expect(stacked.err).toContain('後ろの番号');
   });
 
   test('版を毎回変えない文書は、文面を変えた日より古い改訂日で落とす', () => {

@@ -155,7 +155,7 @@ for (const document of config.documents) {
     isRevisionStale(document, { base: before.revision, head: current, changedOn: day })
   )
     problems.push(
-      `${document.name}の文面を ${day} に変えましたが、${path} の改訂日か版は ${current} です。変えた日の日付に更新してください`,
+      `${document.name}の文面を ${day} に変えましたが、${path} の改訂日か版は ${current} です。変えた日の日付にし、同じ日に既に改訂があれば後ろの番号（-v2 など）を上げてください`,
     );
 }
 
