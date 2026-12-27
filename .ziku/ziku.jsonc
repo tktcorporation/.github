@@ -35,6 +35,7 @@
     ".claude/skills/structured-doc-writing",
     ".config/docs-lifecycle.json",
     "scripts/docs-lifecycle",
+    "scripts/legal-wording",
     ".claude/rules/ci-workflow.md",
     ".claude/rules/codex-pairing.md",
     ".claude/rules/pr-self-review.md",

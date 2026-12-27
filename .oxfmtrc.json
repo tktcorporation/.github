@@ -9,6 +9,7 @@
     ".ziku",
     "claude-plugins/repo-hooks/hooks/hooks.json",
     "docs/plans",
+    "claude-plugins",
     "packages",
     "scripts/docs-lifecycle",
     "tools/agent-fleet",
