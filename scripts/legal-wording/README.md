@@ -19,7 +19,7 @@
 依存は無く、TypeScript をそのまま動かせる Node.js（22.18 以上）で動く。
 
 1. `.config/legal-wording.json` に、検査する文書を書く。項目の意味は [config.ts](config.ts)、文面を読めるのは
-   Markdown のファイルと、TypeScript の定数の中の文字列
+   Markdown のファイルと、TypeScript の定数の中の文字列。文面が参照する定数も、同じファイルの中で宣言して `constants` に並べる
 
    ```json
    {
