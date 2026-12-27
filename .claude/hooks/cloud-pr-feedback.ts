@@ -273,8 +273,13 @@ export async function processCloudFeedback(
     ...summarizeComments(comments),
   };
   if (mode === 'observe') {
-    // 対応の対象外の人のコメント。直さず本人に伝える分として、呼び出し側に渡す。
-    return { ...summary, outsiders: observed.outsiders, verdict: 'observed' };
+    // 対応の対象外の人のコメント。直さず本人に伝える分として渡す。誰でも増やせるので件数を絞る。
+    return {
+      ...summary,
+      outsiderCount: observed.outsiders.length,
+      outsiders: observed.outsiders.slice(-8),
+      verdict: 'observed',
+    };
   }
   if (mode === 'consult') {
     if (deliberation === null)

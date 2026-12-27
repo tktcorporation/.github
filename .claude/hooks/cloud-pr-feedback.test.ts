@@ -65,6 +65,22 @@ const reviews = [
   },
 ];
 
+// ラッパーが立場やアカウントの種類を落とすと、レビュー bot と部外者を見分けられなくなる。
+const botComment = {
+  id: 11,
+  commit_id: head,
+  created_at: '2026-10-12T01:02:00Z',
+  path: 'a.ts',
+  author_association: 'NONE',
+  user: { login: 'chatgpt-codex-connector[bot]', type: 'Bot' },
+};
+const strangerComment = {
+  ...botComment,
+  id: 12,
+  created_at: '2026-10-12T01:03:00Z',
+  user: { login: 'stranger', type: 'User' },
+};
+
 describe('connector feedback boundary', () => {
   test('effective HTTPS and SSH remotes must target the observed GitHub repository', () => {
     for (const remote of [
@@ -289,7 +305,7 @@ describe('connector feedback boundary', () => {
         fetch: async ({ url }: { url: string }) => {
           urls.push(url);
           const body = url.includes('/comments?')
-            ? comments
+            ? [...comments, botComment, strangerComment]
             : url.includes('/reviews?')
               ? [...reviews, { ...reviews[0], id: 10, state: 'APPROVED', body: null }]
               : pr;
@@ -334,7 +350,7 @@ describe('connector feedback boundary', () => {
       branch: 'fix/branch',
       prNumber: 42,
       viewerLogin: 'me',
-      comments,
+      comments: [...comments, botComment, strangerComment],
     });
     // 判定は state で行うので本文は渡さない。本文の無いレビュー（GitHub は body: null で返す）も検証を通る。
     expect(evidence.reviews[0]).toMatchObject({ id: 9, commit_id: reviewed });
@@ -345,8 +361,12 @@ describe('connector feedback boundary', () => {
         'me',
         evidence.comments,
         evidence.reviews,
-      ).kind,
-    ).toBe('found');
+      ),
+    ).toMatchObject({
+      kind: 'found',
+      observations: [{ commentIds: ['comment:7'] }, { commentIds: ['comment:11'] }],
+      outsiders: [{ id: 'comment:12', login: 'stranger', path: 'a.ts' }],
+    });
     // 証跡は保存と同じ apply_patch で消す。functions.exec のホストは rm -f / rm -rf を拒否する。
     expect(patches).toHaveLength(2);
     expect(patches[1]).toContain('*** Delete File: /tmp/codex-pr-feedback.abc123/evidence.json');

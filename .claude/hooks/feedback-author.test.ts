@@ -67,4 +67,16 @@ describe('対応してよい相手の見分け', () => {
       { id: 'review:5', login: 'stranger', path: null },
     ]);
   });
+
+  test('立場の欄が無い応答では部外者と決めず、push の判定に数える', () => {
+    const result = parseGitHubFeedback(
+      { number: 1, headRefOid: 'head' },
+      'me',
+      [{ id: 1, commit_id: 'head', created_at: '2026-01-01T00:00:00Z', user: { login: 'a' } }],
+      [],
+    );
+    if (result.kind !== 'found') throw new Error(result.kind);
+    expect(result.observations).toHaveLength(1);
+    expect(result.outsiders).toEqual([]);
+  });
 });

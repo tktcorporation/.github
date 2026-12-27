@@ -104,9 +104,11 @@ if (observed.kind !== 'found') {
   );
   process.exit(0);
 }
+// 履歴には、書いた人を見分けずに記録した部外者の指摘も残りうる。
+const outsiderIds = new Set(observed.outsiders.map(({ id }) => id));
 const unreviewed = observed.history.seenComments
   .slice(observed.history.reviewedCommentCount)
-  .filter((id) => !nagged.has(id));
+  .filter((id) => !nagged.has(id) && !outsiderIds.has(id));
 const freshReviews = unreviewed.filter((id) => id.startsWith('review:'));
 // スレッドを取れたときは、解決済みを除けるスレッドで知らせる。取れないときは、レビュー済みの
 // 基準線より後に届いたインラインコメントを知らせる（解決済みかどうかは REST では分からない）。
@@ -164,7 +166,7 @@ const commentSummary = freshComments
     const line = typeof row.line === 'number' ? row.line : '-';
     const author = isRecord(row.user) && typeof row.user.login === 'string' ? row.user.login : '?';
     const body = (typeof row.body === 'string' ? row.body : '').replace(/\s+/g, ' ').slice(0, 120);
-    return `- ${path}:${line} (${author}): ${body}`;
+    return `- ${path}:${line} (${author})${mayActOn(row) ? '' : TELL_ONLY}: ${body}`;
   })
   .join('\n');
 const reviewSummary =
