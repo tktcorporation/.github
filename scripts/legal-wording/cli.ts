@@ -128,31 +128,19 @@ function mergeBase(): string | undefined {
 }
 
 /**
- * 今の文面になった日。画面のほかの文言と同じファイルに文面を持つことがあるので、ファイルではなく文面が変わった
- * コミットを探す。競合の解消や、読む定数を並べた設定の変更で変わることもあるので、どちらも含める。
+ * 分岐点から後のコミットに、その日までに今の文面だったものがあるか。文面を変えた日を 1 つに決めないのは、マージ・
+ * rebase・ファイルの移動で「変えたコミット」が動いても、答えが変わらないようにするため。
  */
-function changedOn(document: LegalDocument, head: string, base: string): string {
-  const proseAt = (ref: string) => comparable(versionAt(ref, document)?.prose ?? []);
-  const published = proseAt(base);
-  /** base の側で改訂された文面を捨てたマージか。改訂していない base を取り込んだだけのマージは数えない */
-  const discards = (from: readonly string[]) => {
-    if (from.length < 2 || !from.some((ref) => proseAt(ref) === published)) return false;
-    const fork = git('merge-base', ...from)?.trim();
-    return !fork || proseAt(fork) !== published;
-  };
-  const format = ['--date=format-local:%Y-%m-%d', '--format=%ad %H %P'];
-  const range = `${base}..${target}`;
-  const paths = [document.path, CONFIG_PATH];
-  const changed = must('log', '--full-history', ...format, range, '--', ...paths)
+function writtenBy(day: string, document: LegalDocument, base: string): boolean {
+  const written = ['--date=format-local:%Y-%m-%d', '--format=%ad %H'];
+  const text = comparable(versionAt(target, document)?.prose ?? []);
+  return must('log', ...written, `${base}..${target}`)
     .split('\n')
-    .filter(Boolean)
     .map((line) => line.split(' '))
-    .find(
-      ([, sha = '', ...from]) =>
-        proseAt(sha) === head && (from.every((ref) => proseAt(ref) !== head) || discards(from)),
+    .some(
+      ([date = '', sha = '']) =>
+        date <= day && comparable(versionAt(sha, document)?.prose ?? []) === text,
     );
-  if (!changed?.[0]) throw new Error(`${document.name}の文面を変えたコミットが見つかりません`);
-  return changed[0];
 }
 
 /** スキルの節の本文。見出しが無ければ、スキルを読むよう案内する */
@@ -213,13 +201,10 @@ for (const document of config.documents) {
   added.push(
     ...addedSentences(before.prose, head).map((sentence) => `${document.name}: ${sentence}`),
   );
-  const day = changedOn(document, comparable(head), base);
-  if (
-    before.revision !== undefined &&
-    isRevisionStale(document, { base: before.revision, head: current, changedOn: day })
-  )
+  const revision = { base: before.revision ?? '', head: current };
+  if (isRevisionStale(document, revision, (day) => writtenBy(day, document, base)))
     problems.push(
-      `${document.name}の文面を ${day} に変えましたが、${path} の改訂日か版は ${current} です。変えた日の日付にし、同じ日に既に改訂があれば後ろの番号（-v2 など）を上げてください`,
+      `${document.name}の文面を変えましたが、${path} の改訂日か版は ${current} です。文面を変えた日の日付にし、同じ日に既に改訂があれば後ろの番号（-v2 など）を上げてください`,
     );
 }
 

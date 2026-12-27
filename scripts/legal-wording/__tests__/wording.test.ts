@@ -138,15 +138,16 @@ describe('変わった文と改訂日', () => {
   });
 
   test('同じ日の改訂の上に重ねる変更は、版を毎回変える文書だけで止める', () => {
-    const same = { base: '2026-01-02', head: '2026-01-02', changedOn: '2026-01-02' };
-    expect(isRevisionStale(markdown, same)).toBe(false);
-    expect(isRevisionStale(markdown, { ...same, changedOn: '2026-01-03' })).toBe(true);
+    const same = { base: '2026-01-02', head: '2026-01-02' };
+    const thatDay = (day: string) => '2026-01-02' <= day;
+    const nextDay = (day: string) => '2026-01-03' <= day;
+    expect(isRevisionStale(markdown, same, thatDay)).toBe(false);
+    expect(isRevisionStale(markdown, same, nextDay)).toBe(true);
     const everyChange = { ...markdown, revision: { ...markdown.revision, everyChange: true } };
-    expect(isRevisionStale(everyChange, same)).toBe(true);
-    expect(isRevisionStale(everyChange, { ...same, head: '2026-01-02-v2' })).toBe(false);
-    const nextDay = { ...same, changedOn: '2026-01-03' };
-    expect(isRevisionStale(everyChange, { ...nextDay, head: '2026-01-02-v2' })).toBe(true);
-    expect(isRevisionStale(everyChange, { ...nextDay, head: '2026-01-03-v1' })).toBe(false);
+    expect(isRevisionStale(everyChange, same, thatDay)).toBe(true);
+    expect(isRevisionStale(everyChange, { ...same, head: '2026-01-02-v2' }, thatDay)).toBe(false);
+    expect(isRevisionStale(everyChange, { ...same, head: '2026-01-02-v2' }, nextDay)).toBe(true);
+    expect(isRevisionStale(everyChange, { ...same, head: '2026-01-03-v1' }, nextDay)).toBe(false);
   });
 });
 

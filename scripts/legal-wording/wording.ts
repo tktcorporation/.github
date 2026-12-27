@@ -182,16 +182,17 @@ export const isRevisionReverted = (past: string, head: string): boolean =>
   head.localeCompare(past, 'en', { numeric: true }) < 0;
 
 /**
- * 文面を変えたのに、改訂日や版が古いままか。base から動かしていれば、マージまでに日が経っても問わない。
- * `everyChange` でない文書は、同じ日に出た改訂の上に重ねる変更なら、値が既にその日なので動かさなくてよい。
+ * 文面を変えたのに、改訂日や版が古いままか。base と日付が違えば、改訂日を動かしたとみなす。同じ日付のままなら、
+ * その日までに今の文面があったか（`writtenBy`）で決める。版の枝番だけを上げても、画面に出る日付は古いまま残るため。
+ * `everyChange` でない文書は、同じ日に出た改訂の上に重ねる変更なら、値を動かさなくてよい。
  */
 export function isRevisionStale(
   document: LegalDocument,
-  revision: { readonly base: string; readonly head: string; readonly changedOn: string },
+  revision: { readonly base: string; readonly head: string },
+  writtenBy: (day: string) => boolean,
 ): boolean {
-  const { base, head, changedOn } = revision;
-  const sameDate = startsWithDate(head) && head.slice(0, 10) === base.slice(0, 10);
-  // 版の枝番だけを上げても、画面に出る日付は古いまま残る
-  if (sameDate && head.slice(0, 10) < changedOn) return true;
-  return document.revision.everyChange === true && head === base;
+  const { base, head } = revision;
+  if (document.revision.everyChange === true && head === base) return true;
+  const day = head.slice(0, 10);
+  return startsWithDate(head) && day === base.slice(0, 10) && !writtenBy(day);
 }

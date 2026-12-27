@@ -288,16 +288,6 @@ describe('コミット前', () => {
       expect(check().err).toContain('2026-01-01-v2 から 2026-01-01-v1 に戻っています');
     });
 
-    test('相手の文面だけを捨てて改訂日を取り込めば、マージした日の変更として止める', () => {
-      configure({ everyChange: false });
-      copy(BASE, 'こちらの変更');
-      version('2026-01-01-v2');
-      git('add', '-A');
-      expect(check('--staged').err).toContain(`文面を ${TODAY} に変えました`);
-      commit('merge');
-      expect(check().err).toContain(`文面を ${TODAY} に変えました`);
-    });
-
     test('相手の文面を捨てた日に版を上げていれば、日をまたいで無関係なコミットを足しても通す', () => {
       copy(BASE, 'こちらの変更');
       version('2026-01-01-v3');
@@ -306,19 +296,6 @@ describe('コミット前', () => {
       write('other.txt', '関係の無い変更');
       commit('other', '2026-01-04T03:00:00Z');
       expect(check()).toMatchObject({ code: 0, err: '' });
-    });
-
-    test('こちらも文面を変えていて相手の文面を捨てたなら、捨てた日の変更として扱う', () => {
-      run(['git', 'merge', '--abort']);
-      copy('こちらの文。', 'こちらの変更');
-      commit('topic 2', '2026-01-01T03:00:00Z');
-      run(['git', 'merge', '--no-commit', 'main']);
-      copy('こちらの文。', 'こちらの変更');
-      version('2026-01-01-v3');
-      git('add', '-A');
-      expect(check('--staged').err).toContain(`文面を ${TODAY} に変えました`);
-      commit('merge', '2026-01-06T03:00:00Z');
-      expect(check().err).toContain('文面を 2026-01-06 に変えました');
     });
 
     test('文面を変えた後に、改訂の無い base を取り込んでも、変えた日は動かない', () => {
@@ -339,7 +316,7 @@ describe('コミット前', () => {
       expect(check()).toMatchObject({ code: 0, err: '' });
     });
 
-    test('競合の解消で文面が変われば、解消した日の改訂として扱う', () => {
+    test('競合の解消で文面が変わったのに、枝番だけを上げた古い日付のままなら止める', () => {
       run(['git', 'merge', '--abort']);
       copy('こちらの文。', 'こちらの変更');
       commit('topic 2', '2026-01-01T03:00:00Z');
@@ -347,10 +324,23 @@ describe('コミット前', () => {
       copy(`${PLAIN}こちらの文。`, 'こちらの変更');
       version('2026-01-01-v3');
       git('add', '-A');
-      expect(check('--staged').err).toContain(`文面を ${TODAY} に変えました`);
+      expect(check('--staged').err).toContain('2026-01-01-v3 です');
       commit('merge', '2026-01-06T03:00:00Z');
-      expect(check().err).toContain('文面を 2026-01-06 に変えました');
+      expect(check().err).toContain('2026-01-01-v3 です');
     });
+  });
+
+  test('文面を変えた後に、そのファイルを移しても、改訂した日の版なら通す', () => {
+    copy(PLAIN);
+    version('2026-01-01-v2');
+    commit('policy', '2026-01-01T03:00:00Z');
+    git('mv', 'copy.ts', 'moved.ts');
+    const config = readFileSync(join(root, '.config/legal-wording.json'), 'utf8');
+    write('.config/legal-wording.json', config.replace('copy.ts', 'moved.ts'));
+    git('add', '-A');
+    expect(check('--staged')).toEqual({ code: 0, out: '', err: '' });
+    commit('move', '2026-01-02T03:00:00Z');
+    expect(check()).toMatchObject({ code: 0, err: '' });
   });
 
   test('版だけを前の値へ戻すコミットも止める', () => {
