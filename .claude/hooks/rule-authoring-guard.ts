@@ -117,8 +117,12 @@ function proposed(): { after: string; growth: number } | null {
       growth += visible(edit.new_string) - visible(edit.old_string);
       continue;
     }
-    const times = replaceAll || (edit as { replace_all?: boolean }).replace_all === true ? count : 1;
-    after = times > 1 ? after.split(edit.old_string).join(edit.new_string) : after.replace(edit.old_string, () => edit.new_string);
+    const times =
+      replaceAll || (edit as { replace_all?: boolean }).replace_all === true ? count : 1;
+    after =
+      times > 1
+        ? after.split(edit.old_string).join(edit.new_string)
+        : after.replace(edit.old_string, () => edit.new_string);
     growth += times * (visible(edit.new_string) - visible(edit.old_string));
   }
   return { after, growth };
@@ -145,7 +149,8 @@ const unscoped = isRuleFile && existed && pathScoped(current);
 const growth = unscoped ? visible(change.after) : change.growth;
 // 宣言は今回の変更で増えたかで見る。既にある宣言と同じ文面を足しても、足したことになる
 const declarations = (value: string): number => value.match(DECLARATION)?.length ?? 0;
-if (growth <= MIN_ADDED_CHARS || declarations(change.after) > declarations(current)) process.exit(0);
+if (growth <= MIN_ADDED_CHARS || declarations(change.after) > declarations(current))
+  process.exit(0);
 
 console.log(
   JSON.stringify({

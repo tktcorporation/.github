@@ -1,8 +1,8 @@
 name: CI
 
 on:
+  # 積み重ねた PR（base が main でない PR）でも検査するため、base を絞らない。
   pull_request:
-    branches: [main]
 
 jobs:
   validate:
@@ -15,11 +15,16 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: "pnpm"
+          node-version: '22'
+          cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Check formatting
+        # 同期先の formatter が共有ファイルを書き換えると、中身が同じでも毎回差分になる。
+        # 配る前に整形済みにしておき、同期先で差分が出るのを防ぐ。
+        run: pnpm fmt:check
 
       - name: Check bin.mjs syntax
         run: node --check packages/ziku-cli/bin.mjs

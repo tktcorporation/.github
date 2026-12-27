@@ -3,12 +3,7 @@ import { $ } from 'bun';
 import { readFile } from 'node:fs/promises';
 import { hookCommand, originRepository, workingTree } from './hook-utils.ts';
 import { formatIsoUtc, nowMs } from './iso-time.ts';
-import {
-  appendAttestation,
-  branchName,
-  readAttestations,
-  roundSummary,
-} from './pr-review-gate.ts';
+import { appendAttestation, branchName, readAttestations, roundSummary } from './pr-review-gate.ts';
 import { createReviewEvidence, parseRoundArgs, writeReviewEvidence } from './review-evidence.ts';
 import { appendEntry, readEntries, readRecordedEntries, reviewTargetSha } from './review-count.ts';
 import { deliberationErrorText, takeDeliberationArg } from './deliberation.ts';
@@ -30,12 +25,7 @@ import {
   formatEntries,
   roundsOf,
 } from './review-policy.ts';
-import type {
-  CheckpointReason,
-  CheckpointRejection,
-  DueState,
-  Entry,
-} from './review-policy.ts';
+import type { CheckpointReason, CheckpointRejection, DueState, Entry } from './review-policy.ts';
 
 // 対象は実行したディレクトリのチェックアウト。サブモジュールや worktree で作業しているときは、
 // そのディレクトリからこのスクリプトを（絶対パスで）実行する。

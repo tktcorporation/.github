@@ -120,10 +120,12 @@ describe('check-cloud-pr.ts の base の判定', () => {
     const report = join(repo.cwd, '.git', 'final-review.txt');
     await writeFile(report, 'no findings\n');
     const record = (...args: string[]) => {
-      const result = Bun.spawnSync(
-        ['bun', join(import.meta.dir, 'record-pr-review.ts'), ...args],
-        { cwd: repo.cwd, env: { ...neutralEnv(), ...repo.env }, stdout: 'pipe', stderr: 'pipe' },
-      );
+      const result = Bun.spawnSync(['bun', join(import.meta.dir, 'record-pr-review.ts'), ...args], {
+        cwd: repo.cwd,
+        env: { ...neutralEnv(), ...repo.env },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
       if (result.exitCode !== 0) throw new Error(result.stderr.toString());
     };
     record('1');

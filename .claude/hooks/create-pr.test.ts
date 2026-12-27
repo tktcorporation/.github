@@ -449,7 +449,9 @@ describe('作成の前提', () => {
         code: EXIT_CODE.exists,
         stdout: OLD_PR,
       });
-      expect(result.stderr).toContain('その PR の base は main で、指定した base（stack）と異なります');
+      expect(result.stderr).toContain(
+        'その PR の base は main で、指定した base（stack）と異なります',
+      );
     },
     CASE_TIMEOUT_MS,
   );
