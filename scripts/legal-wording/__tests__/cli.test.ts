@@ -43,7 +43,9 @@ const copy = (policy: string, menu = '保存') =>
 const version = (value: string) =>
   write('versions.ts', `export const V = { privacy: "${value}" };\n`);
 
-const configure = ({ constant = 'POLICY', everyChange = true } = {}) =>
+const REVISION = { path: 'versions.ts', pattern: 'privacy: "([^"]+)"' };
+/** `more` には、2 つ目の Markdown の文書のファイル名を渡す */
+const configure = ({ constant = 'POLICY', everyChange = true, more = '' } = {}) =>
   write(
     '.config/legal-wording.json',
     JSON.stringify({
@@ -53,8 +55,9 @@ const configure = ({ constant = 'POLICY', everyChange = true } = {}) =>
           name: 'ポリシー',
           path: 'copy.ts',
           constants: [constant],
-          revision: { path: 'versions.ts', pattern: 'privacy: "([^"]+)"', everyChange },
+          revision: { ...REVISION, everyChange },
         },
+        ...(more ? [{ name: '規約', path: more, revision: REVISION }] : []),
       ],
     }),
   );
@@ -173,6 +176,15 @@ describe('lint と CI', () => {
     git('branch', '-qD', 'main');
     copy(PLAIN);
     expect(check().err).toContain('2026-01-01-v1 です');
+  });
+
+  test('新しい文書では、すべての文を足した文として出す', () => {
+    configure({ more: 'terms.md' });
+    write('terms.md', '新しい規約です。\n');
+    const { code, out, err } = check();
+    expect(code).toBe(0);
+    expect(out).toContain('- 規約: 新しい規約です。');
+    expect(err).toContain('確かめていません（規約）');
   });
 
   test('比べる元の文面が無ければ、確かめていないことを伝える', () => {
@@ -434,6 +446,13 @@ describe('エージェントのフック', () => {
     expect(hook()).toBe('');
     write('copy.ts', `export const POLICY = ["${BASE}", two()];\n`);
     expect(hook()).toContain('two()');
+  });
+
+  test('文書のファイルが無い間も、ほかの文書の変更を伝える', () => {
+    configure({ more: 'terms.md' });
+    expect(hook()).toContain('terms.md');
+    copy(DETAILED);
+    expect(hook()).not.toBe('');
   });
 
   test('設定の無いリポジトリでは何もしない', () => {

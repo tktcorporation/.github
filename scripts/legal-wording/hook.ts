@@ -26,7 +26,7 @@ function wordingDigest(tree: string): string {
   try {
     const hash = createHash('sha256');
     for (const document of parseConfig(read(CONFIG_PATH)).documents) {
-      const file = read(document.path);
+      const file = existsSync(join(tree, document.path)) ? read(document.path) : '';
       const { prose, unread } = readProse(document, file);
       hash.update(`${unread === undefined ? comparable(prose) : file}\0`);
     }
