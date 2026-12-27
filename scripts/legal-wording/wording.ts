@@ -24,8 +24,14 @@ function markdownProse(source: string): Prose[] {
     .filter(({ text }) => text.trim() !== '');
 }
 
-/** 読めない書き方。`message` に、どこの何が読めないかを書く */
-class Unreadable extends Error {}
+/** 文面を読めない理由。値の中の読めない書き方なら、その場所 */
+class Unreadable extends Error {
+  readonly reason: string | Expression;
+  constructor(reason: string | Expression) {
+    super('文面を読めません');
+    this.reason = reason;
+  }
+}
 
 /** 解析したファイル。1 つのファイルに複数の文書があっても、解析は 1 度で済ませる */
 const parsed = new Map<string, Map<string, Expression>>();
@@ -85,7 +91,10 @@ function proseOf(
       return [{ line, text: text.join('') }];
     }
     case 'ArrayExpression':
-      return node.elements.flatMap(read);
+      return node.elements.flatMap((element) => {
+        if (element) return read(element);
+        throw new Unreadable(node);
+      });
     case 'ObjectExpression':
       return node.properties.flatMap(read);
     case 'SpreadElement':
@@ -104,10 +113,10 @@ function proseOf(
       const value = constants.get(node.name);
       if (value && !within.includes(node.name))
         return proseOf(value, constants, [...within, node.name]);
-      throw new Unreadable(`${line} 行目の ${node.name}`);
+      break;
     }
   }
-  throw new Unreadable(`${line} 行目の ${node.type}`);
+  throw new Unreadable(node);
 }
 
 /**
@@ -135,8 +144,11 @@ export function readProse(
       unread: undefined,
     };
   } catch (error) {
-    if (error instanceof Unreadable) return { prose: [], unread: error.message };
-    throw error;
+    if (!(error instanceof Unreadable)) throw error;
+    const { reason } = error;
+    if (typeof reason === 'string') return { prose: [], unread: reason };
+    const [code = ''] = file.slice(reason.start, reason.end).split('\n');
+    return { prose: [], unread: `${reason.loc.start.line} 行目の ${code.slice(0, 60)}` };
   }
 }
 

@@ -1,5 +1,9 @@
 /** `babel-parser.js` のうち、`../wording.ts` が使う分の型。値の形は、読み取れる種類だけを並べる */
-type At = { readonly loc: { readonly start: { readonly line: number } } };
+type At = {
+  readonly start: number;
+  readonly end: number;
+  readonly loc: { readonly start: { readonly line: number } };
+};
 
 export type Expression = At &
   (
@@ -18,7 +22,10 @@ export type Expression = At &
         readonly left: Expression;
         readonly right: Expression;
       }
-    | { readonly type: 'ArrayExpression'; readonly elements: readonly Expression[] }
+    | {
+        readonly type: 'ArrayExpression';
+        /** `[a, , b]` の空いた所は null */ readonly elements: readonly (Expression | null)[];
+      }
     | { readonly type: 'ObjectExpression'; readonly properties: readonly Expression[] }
     | {
         readonly type: 'ObjectProperty';

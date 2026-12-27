@@ -91,12 +91,13 @@ describe('文面の読み取り', () => {
 
   test.each([
     ['import した値', '["a", OTHER]', 'import { OTHER } from "./other";', 'OTHER'],
-    ['宣言の無い名前', '[`${__APP_MAIL__}`]', undefined, '__APP_MAIL__'],
+    ['宣言の無い名前', '[`${__APP_MAIL__}`]', undefined, '行目の __APP_MAIL__'],
     ['書き換えられる変数', '["a", other]', 'let other = "b";', 'other'],
     ['自分への参照', '["a", ...POLICY]', undefined, 'POLICY'],
-    ['定数のキー', '[NOTICE.mail]', 'const NOTICE = { mail: "a" };', 'MemberExpression'],
-    ['関数の呼び出し', '["a", contact("b")]', undefined, 'CallExpression'],
-    ['条件式', '[open ? "a" : "b"]', undefined, 'ConditionalExpression'],
+    ['定数のキー', '[NOTICE.mail]', 'const NOTICE = { mail: "a" };', '行目の NOTICE.mail'],
+    ['関数の呼び出し', '["a", contact("b")]', undefined, 'contact("b")'],
+    ['条件式', '[open ? "a" : "b"]', undefined, 'open ? "a"'],
+    ['空の要素', '["a", , "b"]', undefined, '["a", , "b"]'],
     ['文面の無い定数', '[]', undefined, 'POLICY'],
     ['構文の誤り', '["a"', undefined, '構文の誤り'],
   ])('%sは、読めない所として返す', (_, policy, notice, at) => {

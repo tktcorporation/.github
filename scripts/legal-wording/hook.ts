@@ -25,7 +25,8 @@ function wordingDigest(tree: string): string {
     for (const document of parseConfig(read(CONFIG_PATH)).documents) {
       const { prose, unread } = readProse(document, read(document.path));
       // 行番号は除く。読めない所が残っている間、無関係な行の増減で同じ失敗を伝え直さないため
-      hash.update(`${comparable(prose)}\0${unread?.replace(/\d+/gu, '') ?? ''}\0`);
+      const place = unread?.replace(/^\d+ 行目の |\(\d+:\d+\)/u, '') ?? '';
+      hash.update(`${comparable(prose)}\0${place}\0`);
     }
     return hash.digest('hex');
   } catch (error) {

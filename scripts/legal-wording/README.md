@@ -46,7 +46,7 @@
 3. git の pre-commit から `node scripts/legal-wording/cli.ts --staged` を呼ぶ
 4. `.claude/hooks/project/post-edit/legal-wording.ts` と `post-bash/legal-wording.ts` に、`hook.ts` を import するだけの
    スクリプトを置く
-5. `__tests__/` は Bun 用なので、リポジトリのテストランナーの対象から `scripts/legal-wording/` を外す
+5. リポジトリの整形・lint・テストランナーの対象から `scripts/legal-wording/` を外す。`vendor/` は変えずに配るもの、`__tests__/` は Bun 用のため
 
 積み重ねた PR では、CI は下の PR のブランチと比べ、手元では default branch と比べる。手元で CI と同じに見るには
 `GITHUB_BASE_REF=<下の PR のブランチ>` を付けて実行する。

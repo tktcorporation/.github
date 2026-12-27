@@ -435,10 +435,12 @@ describe('エージェントのフック', () => {
 
   test('読めない書き方を足したときも、その場で伝える', () => {
     expect(hook()).toBe('');
-    write('copy.ts', `export const POLICY = ["${BASE}", extra()];\n`);
-    expect(hook()).toContain('CallExpression');
-    write('copy.ts', `// 無関係な行\nexport const POLICY = ["${BASE}", extra()];\n`);
+    write('copy.ts', `export const POLICY = ["${BASE}", one(), two()];\n`);
+    expect(hook()).toContain('one()');
+    write('copy.ts', `// 無関係な行\nexport const POLICY = ["${BASE}", one(), two()];\n`);
     expect(hook()).toBe('');
+    write('copy.ts', `export const POLICY = ["${BASE}", two()];\n`);
+    expect(hook()).toContain('two()');
   });
 
   test('設定の無いリポジトリでは何もしない', () => {
