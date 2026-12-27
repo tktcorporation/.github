@@ -93,7 +93,7 @@ function proseOf(
     case 'ArrayExpression':
       return node.elements.flatMap((element) => {
         if (element) return read(element);
-        throw new Unreadable(node);
+        throw new Unreadable(`${line} 行目からの配列の、空の要素`);
       });
     case 'ObjectExpression':
       return node.properties.flatMap(read);
@@ -147,8 +147,8 @@ export function readProse(
     if (!(error instanceof Unreadable)) throw error;
     const { reason } = error;
     if (typeof reason === 'string') return { prose: [], unread: reason };
-    const [code = ''] = file.slice(reason.start, reason.end).split('\n');
-    return { prose: [], unread: `${reason.loc.start.line} 行目の ${code.slice(0, 60)}` };
+    const code = normalized(file.slice(reason.start, reason.end)).slice(0, 60);
+    return { prose: [], unread: `${reason.loc.start.line} 行目の ${code}` };
   }
 }
 

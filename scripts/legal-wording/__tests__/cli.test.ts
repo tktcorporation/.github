@@ -427,17 +427,10 @@ describe('エージェントのフック', () => {
     expect(hook()).toContain('「ブラウザごと」');
   });
 
-  test('文面を読めないときは、その理由を 1 度だけ伝える', () => {
-    write('copy.ts', 'export const MENU = "保存";\n');
-    expect(hook()).toContain('を読めません');
-    expect(hook()).toBe('');
-  });
-
-  test('読めない書き方を足したときも、その場で伝える', () => {
+  test('文面を読めない間は、そのファイルを編集するたびに理由を伝える', () => {
     expect(hook()).toBe('');
     write('copy.ts', `export const POLICY = ["${BASE}", one(), two()];\n`);
     expect(hook()).toContain('one()');
-    write('copy.ts', `// 無関係な行\nexport const POLICY = ["${BASE}", one(), two()];\n`);
     expect(hook()).toBe('');
     write('copy.ts', `export const POLICY = ["${BASE}", two()];\n`);
     expect(hook()).toContain('two()');

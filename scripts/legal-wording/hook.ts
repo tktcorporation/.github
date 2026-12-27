@@ -5,7 +5,7 @@
  * import するだけのスクリプトを置く。
  *
  * 文書は heredoc やスクリプトでも書き換わるので、ツールの種類や引数ではなく、文面が前に見たときから変わったかで
- * 判定する。文面と関係の無い文言が同じファイルにあっても、そちらの編集では何も出さない。
+ * 判定する。文面を読めていれば、同じファイルにある関係の無い文言の編集では何も出さない。
  */
 import { $ } from 'bun';
 import { createHash } from 'node:crypto';
@@ -17,16 +17,18 @@ import { comparable, readProse } from './wording.ts';
 /** 動かすのは、このフックの隣の CLI だけ。編集中の作業ツリーにあるコードは、読むだけで実行しない */
 const CLI = join(import.meta.dir, 'cli.ts');
 
-/** 今の文面の要約。設定か文面を読めないときは理由を返し、同じ失敗を 1 度だけ伝える */
+/**
+ * 今の文面の要約。文面を読めない間は、ファイル全体の要約にして、そのファイルを編集するたびに伝える。設定を読めない
+ * ときは理由を返す。
+ */
 function wordingDigest(tree: string): string {
   const read = (path: string) => readFileSync(join(tree, path), 'utf8');
   try {
     const hash = createHash('sha256');
     for (const document of parseConfig(read(CONFIG_PATH)).documents) {
-      const { prose, unread } = readProse(document, read(document.path));
-      // 行番号は除く。読めない所が残っている間、無関係な行の増減で同じ失敗を伝え直さないため
-      const place = unread?.replace(/^\d+ 行目の |\(\d+:\d+\)/u, '') ?? '';
-      hash.update(`${comparable(prose)}\0${place}\0`);
+      const file = read(document.path);
+      const { prose, unread } = readProse(document, file);
+      hash.update(`${unread === undefined ? comparable(prose) : file}\0`);
     }
     return hash.digest('hex');
   } catch (error) {
