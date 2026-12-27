@@ -93,6 +93,28 @@ describe('文面の読み取り', () => {
       );
       expect(unread).toEqual(['shared', 'retention']);
     });
+
+    test('`NAME.key` の形の参照は、どの文か決められないので挙げる', () => {
+      const notice = 'const NOTICE = { mail: "p@x", support: "s@x" };';
+      expect(read('[`連絡先は${NOTICE.mail}`]', notice).unread).toEqual(['NOTICE.mail']);
+      expect(read('[{ value: NOTICE.support }]', notice).unread).toEqual(['NOTICE.support']);
+    });
+
+    test('型の注記と、別名の import は参照とみなさない', () => {
+      const { prose, unread } = read(
+        '[{ items: ["a"] as const, n: NOTICE } satisfies Section]',
+        [
+          'import { Section } from "./types";',
+          'import { a as b } from "./other";',
+          'const NOTICE = "c";',
+        ].join('\n'),
+      );
+      expect({ text: comparable(prose), unread }).toEqual({ text: 'a c', unread: [] });
+    });
+
+    test('定数が 1 つも見つからなければ、文面は空になる', () => {
+      expect(readProse(inCode, 'const other = "a";').prose).toEqual([]);
+    });
   });
 
   test('引用符の文字列の中の `${}` は、表示する側が埋める目印として読む', () => {

@@ -38,22 +38,27 @@ const IMPORTED = /^import (?!type\b)([^;]*?)\bfrom\b/gmu;
 type Reference = { readonly reference: string };
 type Item = Reference | { readonly line: number; readonly pieces: readonly (string | Reference)[] };
 
-/** ファイルの中で、値に出てきたら参照とみなす名前か */
-function referenceIn(source: string): (name: string) => boolean {
+/** `NAME` か `NAME.key`。`NAME.key` は `constants` に並べられないので、読めない参照として挙がる */
+const PATH = /[\w$]+(?:\.[\w$]+)*/gu;
+/** ファイルの中で、値に出てきたら参照とみなす名前か。`NAME.key` は `NAME` で決める */
+function referenceIn(source: string): (path: string) => boolean {
   const names = new Set([
     ...[...source.matchAll(DECLARED)].map(([, name]) => name),
     ...[...source.matchAll(IMPORTED)].flatMap(([, clause]) =>
-      (clause ?? '').replace(/\btype [\w$]+/gu, '').match(/[\w$]+/gu),
+      (clause ?? '').replace(/\btype [\w$]+|(?:[\w$]+|\*) as /gu, '').match(/[\w$]+/gu),
     ),
   ]);
-  return (name) => CONSTANT_NAME.test(name) || names.has(name);
+  return (path) => {
+    const [name = ''] = path.split('.');
+    return CONSTANT_NAME.test(name) || names.has(name);
+  };
 }
 
 const unescaped = (text: string) =>
   text.replace(/\\([\s\S])/gu, (_, escaped: string) => (/[nrt\n]/u.test(escaped) ? ' ' : escaped));
 
 /** TypeScript の定数の値。値の括弧が閉じるか、括弧の外の `;` か次の宣言までを読む */
-function readConstant(source: string, name: string, isReference: (name: string) => boolean) {
+function readConstant(source: string, name: string, isReference: (path: string) => boolean) {
   const declared = new RegExp(`^(?:export )?const ${name}\\b[^=]*=`, 'mu').exec(source);
   const items: Item[] = [];
   if (!declared) return items;
@@ -70,7 +75,7 @@ function readConstant(source: string, name: string, isReference: (name: string) 
         .split(/\$\{([^}]*)\}/u)
         .flatMap((part, at) => {
           if (at % 2 === 0) return [unescaped(part)];
-          const references = (part.match(/[\w$]+/gu) ?? []).filter(isReference);
+          const references = (part.match(PATH) ?? []).filter(isReference);
           return references.length > 0 ? references.map((reference) => ({ reference })) : [' '];
         });
       items.push({ line: line(token.index), pieces });
@@ -79,10 +84,13 @@ function readConstant(source: string, name: string, isReference: (name: string) 
     else if (/^[[({]$/u.test(text)) depth += 1;
     else if (/^[\])}]$/u.test(text)) depth -= 1;
     else if (isReference(text)) {
-      // `x.name` と、キーの `name:` は参照ではない。`...name` は参照
-      const member = /(?<!\.\.)\.$/u.test(source.slice(Math.max(0, token.index - 3), token.index));
+      const before = source.slice(Math.max(0, token.index - 12), token.index);
+      const [path = text] = source.slice(token.index).match(PATH) ?? [];
+      TOKEN.lastIndex = token.index + path.length;
+      // `x.name`、キーの `name:`、型の `as Name` は参照ではない。`...name` は参照
+      const other = /(?<!\.\.)\.$|\b(?:as|satisfies)\s+$/u.test(before);
       const key = /^\s*:/u.test(source.slice(TOKEN.lastIndex, TOKEN.lastIndex + 40));
-      if (!member && !key) items.push({ reference: text });
+      if (!other && !key) items.push({ reference: path });
     }
     if (depth === 0 && /^[\])};]$/u.test(text)) break;
   }
@@ -136,7 +144,9 @@ export function readProse(
     // 参照されていない定数の間に区切りを置く。参照を外された定数が続きに並んで、同じ文面に見えないようにする
     prose: [...constants.keys()]
       .filter((name) => !referenced.includes(name))
-      .flatMap((name, at) => [...(at > 0 ? [{ line: 1, text: '---' }] : []), ...expand(name)]),
+      .map((name) => expand(name))
+      .filter((part) => part.length > 0)
+      .flatMap((part, at) => [...(at > 0 ? [{ line: 1, text: '---' }] : []), ...part]),
     unread: [...new Set([...empty, ...referenced.filter((name) => !constants.has(name))])],
   };
 }
