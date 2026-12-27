@@ -24,19 +24,28 @@ function markdownProse(source: string): Prose[] {
 }
 
 const TOKEN =
-  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`|[[\](){};]/gu;
+  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`|[\w$]+|[[\](){};]/gu;
+/** 大文字の定数の名前。型や関数の名前は拾わない */
+const CONSTANT_NAME = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*\b/gu;
 
-/** TypeScript の定数が持つ文字列。値の括弧が閉じるか、括弧の外の `;` までを読む */
-function constantProse(source: string, name: string): Prose[] | undefined {
+/** TypeScript の定数が持つ文字列と、値の中で参照している定数。値の括弧が閉じるか、括弧の外の `;` までを読む */
+function readConstant(source: string, name: string): { prose: Prose[]; references: string[] } {
   const declared = new RegExp(`^(?:export )?const ${name}\\b[^=]*=`, 'mu').exec(source);
-  if (!declared) return undefined;
-  const found: Prose[] = [];
+  const prose: Prose[] = [];
+  const references: string[] = [];
+  if (!declared) return { prose, references };
   let depth = 0;
   TOKEN.lastIndex = declared.index + declared[0].length;
   for (let token = TOKEN.exec(source); token; token = TOKEN.exec(source)) {
     const [text] = token;
+    const code = text.startsWith('`')
+      ? [...text.matchAll(/\$\{([^}]*)\}/gu)].map((inserted) => inserted[1]).join(' ')
+      : /^[\w$]/u.test(text)
+        ? text
+        : '';
+    references.push(...(code.match(CONSTANT_NAME) ?? []));
     if (/^["'`]/u.test(text))
-      found.push({
+      prose.push({
         line: source.slice(0, token.index).split('\n').length,
         text: text
           .slice(1, -1)
@@ -49,23 +58,28 @@ function constantProse(source: string, name: string): Prose[] | undefined {
     else if (/^[\])}]$/u.test(text)) depth -= 1;
     if (depth === 0 && /^[\])};]$/u.test(text)) break;
   }
-  return found;
+  return { prose, references };
 }
 
 /**
- * 文書の文面と、文面を読めなかった定数（Markdown なら `path`）。検査する文面が黙って空にならないよう、
- * 呼び出し側は `unread` を失敗にする。
+ * 文書の文面と、検査できていない所の名前。文面を 1 つも読めなかった定数（Markdown なら `path`）と、文面が参照して
+ * いるのに `constants` に無い定数を挙げる。検査する文面が黙って減らないよう、呼び出し側は `unread` を失敗にする。
  */
 export function readProse(
   document: LegalDocument,
   source: string,
 ): { readonly prose: Prose[]; readonly unread: string[] } {
-  const parts = document.constants
-    ? document.constants.map((name) => ({ name, prose: constantProse(source, name) ?? [] }))
-    : [{ name: document.path, prose: markdownProse(source) }];
+  const listed = document.constants;
+  const parts = listed
+    ? listed.map((name) => ({ name, ...readConstant(source, name) }))
+    : [{ name: document.path, prose: markdownProse(source), references: [] }];
+  const empty = parts.filter(({ prose }) => prose.length === 0).map(({ name }) => name);
+  const unlisted = parts
+    .flatMap(({ references }) => references)
+    .filter((name) => !listed?.includes(name));
   return {
     prose: parts.flatMap(({ prose }) => prose),
-    unread: parts.filter(({ prose }) => prose.length === 0).map(({ name }) => name),
+    unread: [...new Set([...empty, ...unlisted])],
   };
 }
 
@@ -169,6 +183,9 @@ export function isRevisionStale(
   document: LegalDocument,
   revision: { readonly base: string; readonly head: string; readonly changedOn: string },
 ): boolean {
-  if (revision.head !== revision.base) return false;
-  return document.revision.everyChange === true || revision.head < revision.changedOn;
+  const { base, head, changedOn } = revision;
+  const sameDate = startsWithDate(head) && head.slice(0, 10) === base.slice(0, 10);
+  // 版の枝番だけを上げても、画面に出る日付は古いまま残る
+  if (sameDate && head.slice(0, 10) < changedOn) return true;
+  return document.revision.everyChange === true && head === base;
 }

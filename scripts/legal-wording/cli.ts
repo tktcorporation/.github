@@ -105,13 +105,15 @@ const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join
 const base = mergeBase();
 const problems: string[] = [];
 const added: string[] = [];
+/** 比べる文面が base に無かった文書 */
+const uncompared: string[] = [];
 let changedFromHead = false;
 
 for (const document of config.documents) {
   const { prose: head, unread } = readProse(document, read(document.path));
   if (unread.length > 0)
     throw new Error(
-      `${document.path} から${document.name}の文面（${unread.join('・')}）を読めません。文面を移したなら ${CONFIG_PATH} を直してください`,
+      `${document.path} から${document.name}の文面（${unread.join('・')}）を読めません。文面を持つ定数は、参照先も含めて ${CONFIG_PATH} の constants に並べてください`,
     );
   if (staged && comparable(versionAt('HEAD', document)?.prose ?? []) !== comparable(head))
     changedFromHead = true;
@@ -131,6 +133,7 @@ for (const document of config.documents) {
   }
 
   const before = base === undefined ? undefined : versionAt(base, document);
+  if (before === undefined) uncompared.push(document.name);
   if (base === undefined || before === undefined || comparable(before.prose) === comparable(head))
     continue;
   // 取り込み中のマージでは、相手の側で足された文を、この変更で足した文に数えない
@@ -172,9 +175,11 @@ if (guideOnly) {
   if (problemText) {
     console.error(`❌ ${problemText}`);
     process.exitCode = 1;
-  } else if (base === undefined) {
+  } else if (uncompared.length > 0) {
     console.log('✅ 法的文書に実装の細部はありません');
-    console.warn('⚠ default branch との分岐点が無いので、改訂日と足した文は確かめていません');
+    console.warn(
+      `⚠ 比べる元の文面が無いので、改訂日と足した文は確かめていません（${uncompared.join('・')}）`,
+    );
   } else {
     console.log('✅ 法的文書に実装の細部は無く、改訂日も文面に合っています');
   }

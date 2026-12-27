@@ -54,12 +54,14 @@ const configure = ({ constant = 'POLICY', everyChange = true } = {}) =>
       ],
     }),
   );
-const commit = (message: string) => {
+const commit = (message: string, date = '') => {
   git('add', '-A');
-  git('commit', '-qm', message);
+  git('commit', '-qm', message, ...(date ? ['--date', date] : []));
 };
 
 const BASE = '閲覧の情報を取得します。';
+/** 今日の改訂。文面を変えた日より古くならないよう、実行した日から作る */
+const TODAY = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format();
 const PLAIN = '閲覧と操作の情報を取得します。';
 const DETAILED = '閲覧の情報を、ブラウザごとに取得します。';
 
@@ -94,7 +96,7 @@ describe('lint と CI', () => {
 
   test('版を上げた分類の言葉の文は通り、足した文と確かめ方が出る', () => {
     copy(PLAIN);
-    version('2026-01-01-v2');
+    version(`${TODAY}-v1`);
     const { code, out } = check();
     expect(code).toBe(0);
     expect(out).toContain(`ポリシー: ${PLAIN}`);
@@ -104,7 +106,7 @@ describe('lint と CI', () => {
 
   test('CI では案内を出さず、base を辿れなければ落ちる', () => {
     copy(PLAIN);
-    version('2026-01-01-v2');
+    version(`${TODAY}-v1`);
     const command = ['node', 'scripts/legal-wording/cli.ts'];
     expect(run(command, { ci: true }).out).not.toContain('足した文');
     const missing = run(['env', 'GITHUB_BASE_REF=main', ...command]);
@@ -125,28 +127,46 @@ describe('lint と CI', () => {
 
   test('CI では PR の base と比べ、積み重ねた PR の版の上げ忘れを止める', () => {
     copy(PLAIN);
-    version('2026-01-01-v2');
+    version(`${TODAY}-v1`);
     commit('lower');
     git('update-ref', 'refs/remotes/origin/lower', 'HEAD');
     copy(`${PLAIN}送信もします。`);
     commit('upper');
     expect(check().code).toBe(0);
     const stacked = run(['env', 'GITHUB_BASE_REF=lower', 'node', 'scripts/legal-wording/cli.ts']);
-    expect(stacked.err).toContain('2026-01-01-v2 のままです');
+    expect(stacked.err).toContain(`${TODAY}-v1 のままです`);
   });
 
   test('版を毎回変えない文書は、文面を変えた日より古い改訂日で落とす', () => {
     configure({ everyChange: false });
-    copy(PLAIN);
-    version('2026-01-01');
-    commit('policy');
-    expect(check().code).toBe(0);
+    version('2026-01-02');
+    commit('base');
     git('branch', '-f', 'main', 'HEAD');
+    copy(PLAIN);
+    // 日本時間では改訂日と同じ 1 月 2 日
+    commit('same day', '2026-01-01T20:00:00Z');
+    expect(check().code).toBe(0);
     copy(`${PLAIN}送信もします。`);
-    commit('stale');
-    expect(check().err).toContain('2026-01-01 のままです');
+    expect(check().err).toContain('2026-01-02 のままです');
     version('2026年1月2日');
     expect(check().err).toContain('YYYY-MM-DD で始まる値');
+  });
+
+  test('手元では origin の default branch と比べる', () => {
+    git('update-ref', 'refs/remotes/origin/trunk', 'main');
+    git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+    git('branch', '-qD', 'main');
+    copy(PLAIN);
+    expect(check().err).toContain('2026-01-01-v1 のままです');
+  });
+
+  test('比べる元の文面が無ければ、確かめていないことを伝える', () => {
+    git('branch', '-qD', 'main');
+    copy(PLAIN);
+    const { code, out, err } = check();
+    expect(code).toBe(0);
+    expect(out).not.toContain('改訂日も文面に合っています');
+    expect(err).toContain('確かめていません（ポリシー）');
   });
 
   test('改訂日の正本から値を読めなければ落とす', () => {
@@ -158,7 +178,7 @@ describe('lint と CI', () => {
 describe('コミット前', () => {
   test('コミットする中身を検査し、作業ツリーの直しでは通さない', () => {
     copy(DETAILED);
-    version('2026-01-01-v2');
+    version(`${TODAY}-v1`);
     git('add', '-A');
     copy(PLAIN);
     expect(check('--staged').code).toBe(1);
@@ -169,7 +189,7 @@ describe('コミット前', () => {
   test('版の add し忘れを通さない', () => {
     copy(PLAIN);
     git('add', '-A');
-    version('2026-01-01-v2');
+    version(`${TODAY}-v1`);
     expect(check('--staged').err).toContain('2026-01-01-v1 のままです');
   });
 
@@ -178,7 +198,7 @@ describe('コミット前', () => {
     commit('topic');
     git('checkout', '-q', 'main');
     copy(PLAIN);
-    version('2026-01-01-v2');
+    version(`${TODAY}-v1`);
     commit('main');
     git('checkout', '-q', 'topic');
     run(['git', 'merge', '--no-commit', 'main']);
@@ -191,7 +211,7 @@ describe('コミット前', () => {
 
   test('文面を変えないコミットでは何も出さない', () => {
     copy(PLAIN);
-    version('2026-01-01-v2');
+    version(`${TODAY}-v1`);
     commit('policy');
     copy(PLAIN, '保存する');
     git('add', '-A');

@@ -50,9 +50,15 @@ describe('文面の読み取り', () => {
 
   test('文面を読めなかった定数の名前を返す', () => {
     expect(readProse(inCode, 'const POLICY = ["a"];').unread).toEqual(['NOTICE']);
-    expect(readProse(inCode, 'const POLICY = COMMON;\nconst NOTICE = "a";').unread).toEqual([
-      'POLICY',
+    expect(readProse(inCode, 'const POLICY = ["a", COMMON];\nconst NOTICE = "a";').unread).toEqual([
+      'COMMON',
     ]);
+    expect(readProse(inCode, 'const POLICY = ["a", NOTICE];\nconst NOTICE = "a";').unread).toEqual(
+      [],
+    );
+    expect(
+      readProse(inCode, 'const POLICY = ["a"];\nconst NOTICE = `${CONTACT}へ`;').unread,
+    ).toEqual(['CONTACT']);
     expect(readProse(markdown, '').unread).toEqual(['policy.md']);
   });
 });
@@ -127,6 +133,9 @@ describe('変わった文と改訂日', () => {
     const everyChange = { ...markdown, revision: { ...markdown.revision, everyChange: true } };
     expect(isRevisionStale(everyChange, same)).toBe(true);
     expect(isRevisionStale(everyChange, { ...same, head: '2026-01-02-v2' })).toBe(false);
+    const nextDay = { ...same, changedOn: '2026-01-03' };
+    expect(isRevisionStale(everyChange, { ...nextDay, head: '2026-01-02-v2' })).toBe(true);
+    expect(isRevisionStale(everyChange, { ...nextDay, head: '2026-01-03-v1' })).toBe(false);
   });
 });
 
