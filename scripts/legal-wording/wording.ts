@@ -232,12 +232,13 @@ export function addedSentences(base: readonly Prose[], head: readonly Prose[]): 
   return [...new Set(sentences(head))].filter((sentence) => !known.has(sentence));
 }
 
-/** 比べるための文面。空白と行の折り返しだけの違いは残さない。日本語は語の間に空白が無いので、折り返しごと取り除く */
+/** 日本語の文字に隣り合う空白。日本語は空白で語を区切らないので、折り返しや見た目のための空白とみなす */
+const SPACE_IN_JAPANESE =
+  /(?<=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\uff00-\uffef]) | (?=[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\uff00-\uffef])/gu;
+
+/** 比べるための文面。空白と行の折り返しだけの違いは残さない */
 export const comparable = (prose: readonly Prose[]) =>
-  normalized(prose.map(({ text }) => text).join('\n')).replace(
-    /(?<=\P{ASCII}) | (?=\P{ASCII})/gu,
-    '',
-  );
+  normalized(prose.map(({ text }) => text).join('\n')).replace(SPACE_IN_JAPANESE, '');
 
 /** 改訂日か版の正本のソースから、値を読む */
 export const readRevision = (document: LegalDocument, source: string): string | undefined =>
