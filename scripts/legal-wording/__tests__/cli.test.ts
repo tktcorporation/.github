@@ -252,19 +252,36 @@ describe('コミット前', () => {
       expect(check().err).toContain('2026-01-02-v1 です');
     });
 
-    test('default branch に無い改訂を別のブランチから取り込んでも、改訂した日の版なら通す', () => {
+    // 版の日付が base と同じなので、文面を変えた日の数え方で結果が変わる
+    test('別のブランチの改訂をそのまま取り込めば、こちらで後から変えた日にかかわらず通す', () => {
       run(['git', 'merge', '--abort']);
       git('checkout', '-q', '-b', 'lower', 'main');
       copy(`${PLAIN}送信もします。`);
-      version('2026-01-03-v1');
-      commit('lower', '2026-01-03T03:00:00Z');
+      version('2026-01-01-v3');
+      commit('lower', '2026-01-01T03:00:00Z');
       git('checkout', '-q', 'topic');
+      copy('こちらの文。', 'こちらの変更');
+      commit('topic 2', '2026-01-05T03:00:00Z');
       run(['git', 'merge', '--no-commit', 'lower']);
       copy(`${PLAIN}送信もします。`, 'こちらの変更');
+      version('2026-01-01-v3');
       git('add', '-A');
       expect(check('--staged')).toMatchObject({ code: 0, err: '' });
       commit('merge');
       expect(check()).toMatchObject({ code: 0, err: '' });
+    });
+
+    test('競合の解消で文面が変われば、解消した日の改訂として扱う', () => {
+      run(['git', 'merge', '--abort']);
+      copy('こちらの文。', 'こちらの変更');
+      commit('topic 2', '2026-01-01T03:00:00Z');
+      run(['git', 'merge', '--no-commit', 'main']);
+      copy(`${PLAIN}こちらの文。`, 'こちらの変更');
+      version('2026-01-01-v3');
+      git('add', '-A');
+      expect(check('--staged').err).toContain(`文面を ${TODAY} に変えました`);
+      commit('merge', '2026-01-06T03:00:00Z');
+      expect(check().err).toContain('文面を 2026-01-06 に変えました');
     });
   });
 

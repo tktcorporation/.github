@@ -89,22 +89,23 @@ function mergeBase(): string | undefined {
 
 const DAY = '--date=format-local:%Y-%m-%d';
 /**
- * 文面を変えた日。どの親とも違えば今日、同じなら、分岐点から後で文面を変えた最後のコミットの日。
+ * 今の文面になった日。どの親とも違えば今日、同じなら、文面が今のものに変わった最後のコミットの日。
  * 画面のほかの文言と同じファイルに文面を持つことがあるので、ファイルではなく文面が変わったコミットを探す。
  */
 function changedOn(document: LegalDocument, head: string, base: string): string {
-  const textAt = (ref: string) => comparable(versionAt(ref, document)?.prose ?? []);
-  if (parents.every((ref) => textAt(ref) !== head))
-    return new Intl.DateTimeFormat('sv-SE', { timeZone }).format();
+  const matches = (ref: string) => comparable(versionAt(ref, document)?.prose ?? []) === head;
+  const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone }).format();
+  if (!parents.some(matches)) return today();
   const range = [`^${base}`, ...parents];
-  const commits = git('log', '--no-merges', DAY, '--format=%H %ad', ...range, '--', document.path);
+  const format = '--format=%ad %H %P';
+  // 競合の解消で文面が変わることもあるので、マージも含める
+  const commits = git('log', '--full-history', DAY, format, ...range, '--', document.path);
   const changed = commits
     ?.split('\n')
     .filter(Boolean)
     .map((line) => line.split(' '))
-    .find(([sha]) => textAt(`${sha}`) !== textAt(`${sha}^`));
-  // どのコミットでもなければ、マージの解消で変わっている
-  return changed?.[1] ?? git('log', '-1', DAY, '--format=%ad')?.trim() ?? '';
+    .find(([, sha, ...from]) => matches(`${sha}`) && !from.some(matches));
+  return changed?.[0] ?? today();
 }
 
 /** スキルの節の本文。見出しが無ければ、スキルを読むよう案内する */
