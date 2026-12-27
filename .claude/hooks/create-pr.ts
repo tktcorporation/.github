@@ -143,15 +143,16 @@ async function stackNote(
  * - https://code.claude.com/docs/en/commands
  */
 export function followUpNote(host: HostName): string {
-  const reread = '応答を終える前に PR を読み直してください。';
-  const watch = {
-    'claude-code-cloud': `この PR を \`subscribe_pr_activity\` で購読し、マージされるか閉じられたら解除してください。購読できないか、このセッションには届かないと返されたら、${reread}`,
-    'claude-code': `${reread}その後に届く指摘も拾うなら、この PR のブランチで \`/autofix-pr CI の失敗は直し、レビューの指摘は 1 件ずつ真偽を確かめて、直すか、直さない理由を返信する\` を実行するとクラウドのセッションが引き継ぐ（リポジトリに Claude の GitHub App が要る）ことを、本人に伝えてください。`,
-    codex: reread,
-    cursor: reread,
-    unknown: reread,
+  const extra = {
+    'claude-code-cloud':
+      'その後の分は、この PR を `subscribe_pr_activity` で購読して受け取り、マージされるか閉じられたら解除します。',
+    'claude-code':
+      'その後の分も拾うなら、この PR のブランチで `/autofix-pr CI の失敗は直し、レビューの指摘は 1 件ずつ真偽を確かめて、直すか、直さない理由を返信する` を実行するとクラウドのセッションが引き継ぐ（リポジトリに Claude の GitHub App が要る）ことを、本人に伝えてください。',
+    codex: '',
+    cursor: '',
+    unknown: '',
   }[host];
-  return `レビューの指摘は PR の作成から数分遅れて届きます。${watch}指摘は 1 件ずつ真偽を確かめ、直すか、直さない理由を返信します。手順と、マージを頼む前に確かめることは .claude/rules/ci-workflow.md の「push 後: レビューコメントに対応する」にあります。`;
+  return `レビューの指摘は、PR の作成・Ready への切り替え・push から数分遅れて届きます。応答を終える前に、付いている指摘を読んでください。${extra}指摘は 1 件ずつ真偽を確かめ、直すか、直さない理由を返信します。手順と、マージを頼む前に確かめることは .claude/rules/ci-workflow.md の「push 後: レビューコメントに対応する」にあります。`;
 }
 
 /** `cwd` のチェックアウトから PR を作る。`runner` は gh の実行（テストは差し替える）。 */

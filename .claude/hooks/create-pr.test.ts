@@ -158,7 +158,7 @@ describe('PR に後から届く指摘を拾う案内', () => {
     // 引数なしの /autofix-pr は、すべての指摘を直すよう指示する。引数は既定の指示を置き換えるので、CI も含める。
     expect(followUpNote('claude-code')).toMatch(/`\/autofix-pr [^`]*CI[^`]*指摘[^`]*`/u);
     for (const host of ['claude-code-cloud', 'claude-code', 'codex', 'cursor', 'unknown'] as const)
-      expect(followUpNote(host)).toContain('応答を終える前に PR を読み直して');
+      expect(followUpNote(host)).toContain('応答を終える前に、付いている指摘を読んで');
     for (const host of ['codex', 'cursor', 'unknown'] as const) {
       const note = followUpNote(host);
       expect(note).not.toMatch(/subscribe_pr_activity|autofix-pr/u);
@@ -188,6 +188,12 @@ describe('PR に後から届く指摘を拾う案内', () => {
         expect(result.stderr).toContain('subscribe_pr_activity');
       const refused = await run(repo, 'missing', cloud);
       expect(refused.stderr).not.toContain('subscribe_pr_activity');
+      const local = await run(repo, 'full', {
+        CLAUDECODE: '1',
+        FAKE_GH_CREATED: createdResponse(repo.sha),
+      });
+      expect(local.stderr).toContain('/autofix-pr');
+      expect(local.stderr).not.toContain('subscribe_pr_activity');
     },
     CASE_TIMEOUT_MS,
   );
