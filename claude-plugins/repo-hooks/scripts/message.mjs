@@ -13,7 +13,9 @@ const UNSAFE = /[^\x20-\x5f\x61-\x7e]/gu;
 
 /** 1 文字を \uXXXX で書く。BMP の外の文字はサロゲートの対で書く。 */
 const escapeChar = (char) =>
-  [...Array(char.length).keys()].map((index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, '0')}`).join('');
+  [...Array(char.length).keys()]
+    .map((index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, '0')}`)
+    .join('');
 
 /** このファイルの関数で作った文。差し込んでも引用し直さない。 */
 class Message {
@@ -45,7 +47,8 @@ function quote(value) {
 /** 文を作るタグ。say`repo-hooks could not read ${file}` */
 export function say(strings, ...values) {
   // 関数として呼ぶと、引用しない文字列から Message を作れてしまう。タグとして呼んだときの文字列の配列だけを受け付ける。
-  if (!Array.isArray(strings?.raw) || !Object.isFrozen(strings)) throw new TypeError('say is a template tag');
+  if (!Array.isArray(strings?.raw) || !Object.isFrozen(strings))
+    throw new TypeError('say is a template tag');
   let text = strings[0];
   values.forEach((value, index) => {
     text += quote(value) + strings[index + 1];
@@ -68,7 +71,8 @@ export function cdCommand(dir) {
 }
 
 function check(message) {
-  if (!(message instanceof Message)) throw new TypeError('repo-hooks writes only messages made with say');
+  if (!(message instanceof Message))
+    throw new TypeError('repo-hooks writes only messages made with say');
   return String(message);
 }
 
@@ -81,7 +85,8 @@ export function writeError(message) {
 export function writeHookOutput({ systemMessage, additionalContext, hookEventName } = {}) {
   const output = {};
   if (systemMessage !== undefined) output.systemMessage = check(systemMessage);
-  if (additionalContext !== undefined) output.hookSpecificOutput = { hookEventName, additionalContext: check(additionalContext) };
+  if (additionalContext !== undefined)
+    output.hookSpecificOutput = { hookEventName, additionalContext: check(additionalContext) };
   process.stdout.write(`${JSON.stringify(output)}\n`);
 }
 

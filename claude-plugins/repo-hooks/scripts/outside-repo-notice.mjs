@@ -9,7 +9,14 @@
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { firstTimeInSession, governedChildren, nativeHooksActive, ownersFrom, realpathOrNull, resolveRepoRoots } from './lib.mjs';
+import {
+  firstTimeInSession,
+  governedChildren,
+  nativeHooksActive,
+  ownersFrom,
+  realpathOrNull,
+  resolveRepoRoots,
+} from './lib.mjs';
 import { cdCommand, handleCrashes, list, say, writeHookOutput } from './message.mjs';
 
 /** git か gh をコマンドとして含むか。どのリポジトリかは読まない（知らせるかどうかだけに使う）。 */
@@ -18,7 +25,12 @@ const GIT_OR_GH = /(?:^|[\s;&|(`$/"'])(?:git|gh)(?=[\s;&|)"']|$)/;
 /** 知らせる文。知らせなくてよければ null。 */
 export function noticeFor(input, env = process.env) {
   const tool = String(input?.tool_name ?? '');
-  if (tool === 'Bash' ? !GIT_OR_GH.test(String(input?.tool_input?.command ?? '')) : !tool.startsWith('mcp__')) return null;
+  if (
+    tool === 'Bash'
+      ? !GIT_OR_GH.test(String(input?.tool_input?.command ?? ''))
+      : !tool.startsWith('mcp__')
+  )
+    return null;
   // MCP のツールを見る matcher に Write など別のツールが混ざっていても、知らせるのは git・gh と MCP のツールだけ。
   // Claude Code 自身がフォルダの hooks を動かすセッションでは中継しないので、cd しても変わらない。
   if (nativeHooksActive(env.CLAUDE_PROJECT_DIR, env)) return null;
@@ -49,8 +61,14 @@ async function main() {
   }
   const text = noticeFor(input);
   if (!text) process.exit(0);
-  const systemMessage = firstTimeInSession(text, input, process.env) ? say`repo hooks did not run: ${text}` : undefined;
+  const systemMessage = firstTimeInSession(text, input, process.env)
+    ? say`repo hooks did not run: ${text}`
+    : undefined;
   writeHookOutput({ hookEventName: 'PreToolUse', additionalContext: text, systemMessage });
 }
 
-if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main().catch(handleCrashes(0, { quiet: true }));
+if (
+  process.argv[1] &&
+  realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))
+)
+  await main().catch(handleCrashes(0, { quiet: true }));

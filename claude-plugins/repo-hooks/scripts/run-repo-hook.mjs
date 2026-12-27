@@ -21,7 +21,15 @@ import { appendFileSync, existsSync, mkdirSync, statSync, truncateSync } from 'n
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { declaresHandler, firstTimeInSession, nativeHooksActive, ownersFrom, realpathOrNull, REPOSITORY_OVERRIDES, resolveTarget } from './lib.mjs';
+import {
+  declaresHandler,
+  firstTimeInSession,
+  nativeHooksActive,
+  ownersFrom,
+  realpathOrNull,
+  REPOSITORY_OVERRIDES,
+  resolveTarget,
+} from './lib.mjs';
 import { handleCrashes, list, say, writeError, writeHookOutput } from './message.mjs';
 
 /**
@@ -32,19 +40,31 @@ export function decide({ input, matcher, onFailure, condition = '', command, env
   const event = input?.hook_event_name;
   const errors = [];
   // Claude Code 自身がフォルダの hooks を動かしているセッションでは、どのリポジトリも触らない。
-  if (nativeHooksActive(env.CLAUDE_PROJECT_DIR, env)) return { nothing: 'Claude Code runs the folder hooks in this session' };
+  if (nativeHooksActive(env.CLAUDE_PROJECT_DIR, env))
+    return { nothing: 'Claude Code runs the folder hooks in this session' };
   const owners = ownersFrom(env);
   const block = onFailure === 'block';
   // hook を動かすかはフォルダ単位で決める（設定を持ち、origin が許可した owner のリポジトリ）。
   const target = resolveTarget(input, owners);
   const live = target.roots;
-  const roots = live.filter((root) => declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }));
+  const roots = live.filter((root) =>
+    declaresHandler(root, event, matcher, command, errors, { onFailure, if: condition }),
+  );
   // 設定を読めないリポジトリがあるときは、hook を持つかどうかも分からない。
   if (errors.length > 0) return { skip: list(errors, '; '), block };
-  if (roots.length === 0) return { nothing: live.length === 0 ? 'no repository to run this hook in' : 'no repository declares this hook' };
+  if (roots.length === 0)
+    return {
+      nothing:
+        live.length === 0
+          ? 'no repository to run this hook in'
+          : 'no repository declares this hook',
+    };
   if (roots.length > 1) {
     const names = list(roots.map((root) => basename(root)));
-    return { skip: say`could not tell which repository this is for (${names} have this hook); run it from inside one repository`, block };
+    return {
+      skip: say`could not tell which repository this is for (${names} have this hook); run it from inside one repository`,
+      block,
+    };
   }
   const [root] = roots;
   // 子は cwd で動き、bun や lint は cwd とその上の設定ファイルを読む。cwd で対象を決めたときは cwd で、ファイルのパスで決めたときや
@@ -135,7 +155,12 @@ async function main() {
 
   const { root, cwd } = decision.run;
   // Claude Code は Linux では shell 形式の hook を sh で動かす。孫プロセスごと止められるよう別のグループにする。
-  const child = spawn('sh', ['-c', command], { cwd, env: childEnv(root, env), stdio: ['pipe', 'inherit', 'inherit'], detached: true });
+  const child = spawn('sh', ['-c', command], {
+    cwd,
+    env: childEnv(root, env),
+    stdio: ['pipe', 'inherit', 'inherit'],
+    detached: true,
+  });
   const stop = (signal) => {
     try {
       process.kill(-child.pid, signal);
@@ -158,4 +183,8 @@ async function main() {
 }
 
 // symlink 越しに起動されても main を動かす。
-if (process.argv[1] && realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))) await main().catch(handleCrashes(1));
+if (
+  process.argv[1] &&
+  realpathOrNull(resolve(process.argv[1])) === realpathOrNull(fileURLToPath(import.meta.url))
+)
+  await main().catch(handleCrashes(1));
