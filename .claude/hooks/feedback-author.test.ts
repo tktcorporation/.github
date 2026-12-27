@@ -13,6 +13,12 @@ describe('対応してよい相手の見分け', () => {
     expect(
       mayActOn({ author_association: 'NONE', user: { login: `${BOT}[bot]`, type: 'Bot' } }),
     ).toBe(true);
+    expect(
+      mayActOn({
+        author_association: 'CONTRIBUTOR',
+        user: { login: 'github-advanced-security[bot]', type: 'Bot' },
+      }),
+    ).toBe(true);
     // GraphQL は欄の名前が違い、bot の login に [bot] が付かない。
     expect(mayActOn({ authorAssociation: 'NONE', author: { __typename: 'Bot', login: BOT } })).toBe(
       true,

@@ -9,9 +9,13 @@ import { isRecord } from './hook-utils.ts';
 
 /**
  * 指摘に対応してよいレビュー bot の、GitHub App の名前（REST の `user.login` から `[bot]` を除いたもの）。
- * bot の `author_association` は NONE になるので、名前で挙げる。別のレビュー bot を使うときはここへ足す。
+ * bot は `author_association` では部外者と区別できないので、名前で挙げる。別のレビュー bot を使うときは
+ * ここへ足す。`github-advanced-security` は GitHub の code scanning で、検査の設定はリポジトリの関係者が決める。
  */
-export const REVIEW_BOTS: readonly string[] = ['chatgpt-codex-connector'];
+export const REVIEW_BOTS: readonly string[] = [
+  'chatgpt-codex-connector',
+  'github-advanced-security',
+];
 
 const INSIDERS: readonly unknown[] = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 
