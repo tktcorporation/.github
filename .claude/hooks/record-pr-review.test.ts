@@ -1,40 +1,33 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeGitHubCheckout, neutralEnv } from './fake-github-checkout.ts';
 import type { FakeGitHubCheckout } from './fake-github-checkout.ts';
-import { externalReviewFile, readRounds } from './review-count.ts';
+import { readRounds } from './review-count.ts';
 import { readReviewEvidence } from './review-evidence.ts';
 
 const script = join(import.meta.dir, 'record-pr-review.ts');
 
 let root = '';
-/** git だけを置いた PATH。codex の有無を実行環境に左右されずに決める。 */
-let withoutCodex = '';
-/** git と、`codex login status` が成功する偽の codex を置いた PATH。 */
-let withCodex = '';
+/** git だけを置いた PATH。codex が無い環境でも収束することを、実行環境に左右されずに確かめる。 */
+let path = '';
 
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'record-pr-review-'));
   const gitPath = Bun.which('git');
   if (gitPath === null) throw new Error('git が PATH にありません');
-  withoutCodex = join(root, 'bin-without-codex');
-  withCodex = join(root, 'bin-with-codex');
-  for (const dir of [withoutCodex, withCodex]) {
-    await mkdir(dir);
-    await symlink(gitPath, join(dir, 'git'));
-  }
-  await writeFile(join(withCodex, 'codex'), '#!/bin/sh\nexit 0\n');
-  await chmod(join(withCodex, 'codex'), 0o755);
+  path = join(root, 'bin');
+  await mkdir(path);
+  await symlink(gitPath, join(path, 'git'));
 });
 
 afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-function record(repo: FakeGitHubCheckout, path: string, ...args: string[]) {
+function record(repo: FakeGitHubCheckout, ...args: string[]) {
   const result = Bun.spawnSync([process.execPath, script, ...args], {
     cwd: repo.cwd,
     env: { ...neutralEnv(), ...repo.env, PATH: path },
@@ -57,84 +50,41 @@ const ledger = (repo: FakeGitHubCheckout): { rounds: string[] }[] => {
     .map((line) => JSON.parse(line));
 };
 
-describe('record-pr-review.ts の fallback', () => {
-  test('codex CLI が PATH に無ければ、fallback の 0 件のラウンドで収束して証跡を書く', async () => {
+describe('record-pr-review.ts', () => {
+  test('codex の無い環境でも、2 ラウンド目が 0 件なら収束して証跡を書く', async () => {
     const repo = await fakeGitHubCheckout(root);
-    expect(record(repo, withoutCodex, '1').code).toBe(0);
-    const result = record(repo, withoutCodex, '0', 'fallback');
+    expect(record(repo, '1').code).toBe(0);
+    expect(ledger(repo)).toEqual([]);
+    const result = record(repo, '0');
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('証跡を記録');
-    expect(ledger(repo)).toEqual([expect.objectContaining({ rounds: ['1', '0(fallback)'] })]);
-    expect((await readRounds({ cwd: repo.cwd })).at(-1)).toMatchObject({ reviewer: 'fallback' });
+    expect(ledger(repo)).toEqual([expect.objectContaining({ rounds: ['1', '0'] })]);
   });
 
-  test('codex が使える（PATH にあり `codex login status` が成功する）なら、fallback のラウンドを記録しない', async () => {
+  test('1 ラウンド目が 0 件でも収束しない', async () => {
     const repo = await fakeGitHubCheckout(root);
-    expect(record(repo, withCodex, '1').code).toBe(0);
-    const result = record(repo, withCodex, '0', 'fallback');
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain('この環境では codex が使えます');
-    expect(await readRounds({ cwd: repo.cwd })).toHaveLength(1);
+    expect(record(repo, '0').stdout).toContain('あと 1 ラウンド');
     expect(ledger(repo)).toEqual([]);
   });
 
-  test('codex と fallback を同時に渡すと記録しない', async () => {
+  test('知らないフラグを渡すと記録しない', async () => {
     const repo = await fakeGitHubCheckout(root);
-    const result = record(repo, withoutCodex, '0', 'codex', 'fallback');
-    expect(result.code).toBe(1);
+    for (const flag of ['fallback', 'before-feedback', 'unknown'])
+      expect(record(repo, '0', flag).code).toBe(1);
     expect(await readRounds({ cwd: repo.cwd })).toEqual([]);
   });
 
-  test('クラウド用証跡のレビュアーには、codex 以外による最終ラウンドであることを残す', async () => {
-    const repo = await fakeGitHubCheckout(root);
-    const report = join(repo.cwd, '.git', 'final-review.txt');
+  test('クラウド用証跡に、codex review によるラウンドかを残す', async () => {
+    const report = join(root, 'final-review.txt');
     await writeFile(report, 'no findings\n');
-    expect(record(repo, withoutCodex, '1').code).toBe(0);
-    const result = record(
-      repo,
-      withoutCodex,
-      '0',
-      'fallback',
-      '--base',
-      'origin/main',
-      '--evidence',
-      report,
-    );
-    expect(result.code).toBe(0);
-    expect(await readReviewEvidence({ cwd: repo.cwd })).toMatchObject({
-      reviewer: 'self-declared fallback reviewer (codex unavailable)',
-    });
-  });
-});
-
-describe('record-pr-review.ts の通常レビュー', () => {
-  test('未対応の外部指摘が無ければ、通常レビューの 0 件のラウンドで収束する', async () => {
-    const repo = await fakeGitHubCheckout(root);
-    expect(record(repo, withCodex, '1').code).toBe(0);
-    const result = record(repo, withCodex, '0');
-    expect(result.stdout).toContain('証跡を記録');
-    expect(result.stdout).not.toContain('外部指摘への対応としては未収束');
-  });
-
-  test('未対応の外部指摘が残っていれば、最後のラウンドのレビュアーが足りないことを伝える', async () => {
-    const repo = await fakeGitHubCheckout(root);
-    expect(record(repo, withCodex, '1').code).toBe(0);
-    const history = (reviewedCommentCount: number) =>
-      JSON.stringify({
-        pr: 42,
-        heads: ['a'],
-        seenComments: ['comment:1'],
-        consultation: { kind: 'none' },
-        roundsAtLastFeedback: 0,
-        reviewedCommentCount,
-      });
-    const historyFile = await externalReviewFile({ cwd: repo.cwd });
-    await writeFile(historyFile, history(0));
-    expect(record(repo, withCodex, '0').stdout).toContain('外部指摘への対応としては未収束');
-    expect(record(repo, withCodex, '0', 'codex').stdout).not.toContain(
-      '外部指摘への対応としては未収束',
-    );
-    await writeFile(historyFile, history(1));
-    expect(record(repo, withCodex, '0').stdout).not.toContain('外部指摘への対応としては未収束');
+    const evidence = ['--base', 'origin/main', '--evidence', report];
+    const reviewerOf = async (...flags: string[]) => {
+      const repo = await fakeGitHubCheckout(root);
+      expect(record(repo, '1').code).toBe(0);
+      expect(record(repo, '0', ...flags, ...evidence).code).toBe(0);
+      return (await readReviewEvidence({ cwd: repo.cwd }))?.reviewer;
+    };
+    expect(await reviewerOf()).toBe('self-declared review');
+    expect(await reviewerOf('codex')).toBe('self-declared codex');
   });
 });

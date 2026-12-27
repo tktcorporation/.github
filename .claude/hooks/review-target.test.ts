@@ -675,7 +675,7 @@ describe('Bash の PR 作成ゲート', () => {
     const sha = git(at.lib, 'rev-parse', 'HEAD');
     expect((await bash(at.super, command)).code).toBe(0);
 
-    // 指摘 0 件のラウンドは、codex でなく収束しなくても証跡を取り消さない。
+    // 指摘 0 件のラウンドは証跡を取り消さない。
     const clean = await run('record-pr-review.ts', at.lib, ['0']);
     expect(clean.stdout).not.toContain('証跡を取り消しました');
     expect((await bash(at.super, command)).code).toBe(0);

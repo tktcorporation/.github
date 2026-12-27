@@ -101,12 +101,19 @@ test('push は最新の指摘後に現在の HEAD で収束した場合だけ通
   expect(judgeExternalPush(third, rounds, 'a')).toBe('consult_user');
 });
 
-test('codex が使えない環境の fallback のラウンドでも、指摘後に収束すれば push を通す', () => {
-  const history = observe(newExternalReviewHistory(42), 'a', 'one', 0);
-  const other = { count: 1, sha: 'a', reviewer: 'other' as const, accepted: false };
-  const fallback = { count: 0, sha: 'a', reviewer: 'fallback' as const, accepted: false };
-  expect(judgeExternalPush(history, [other, fallback], 'a')).toBe('allow');
-  expect(judgeExternalPush(history, [fallback, { ...other, count: 0 }], 'a')).toBe(
+test('codex を使わなくても、指摘の観測後に 2 ラウンドで収束すれば push を通す', () => {
+  const history = observe(newExternalReviewHistory(42), 'a', 'one', 1);
+  const round = (count: number, sha = 'a') => ({
+    count,
+    sha,
+    reviewer: 'other' as const,
+    accepted: false,
+  });
+  // 先頭の 1 件は指摘の観測前のラウンドなので数えない。
+  expect(judgeExternalPush(history, [round(0), round(1), round(0)], 'a')).toBe('allow');
+  expect(judgeExternalPush(history, [round(1), round(0)], 'a')).toBe('review_locally');
+  expect(judgeExternalPush(history, [round(0), round(0), round(1)], 'a')).toBe('review_locally');
+  expect(judgeExternalPush(history, [round(0), round(1), round(0, 'old')], 'a')).toBe(
     'review_locally',
   );
 });

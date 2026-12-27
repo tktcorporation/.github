@@ -5,14 +5,7 @@ import { hookCommand, originRepository, workingTree } from './hook-utils.ts';
 import { formatIsoUtc, nowMs } from './iso-time.ts';
 import { appendAttestation, branchName, readAttestations, roundSummary } from './pr-review-gate.ts';
 import { createReviewEvidence, parseRoundArgs, writeReviewEvidence } from './review-evidence.ts';
-import {
-  appendEntry,
-  externalReviewFile,
-  readEntries,
-  readRecordedEntries,
-  reviewTargetSha,
-} from './review-count.ts';
-import { hasUnreviewedFeedback } from './pr-feedback-history.ts';
+import { appendEntry, readEntries, readRecordedEntries, reviewTargetSha } from './review-count.ts';
 import { deliberationErrorText, takeDeliberationArg } from './deliberation.ts';
 import {
   ASKED,
@@ -24,7 +17,6 @@ import {
   convergenceReason,
   isCheckpointDecision,
   isRoundFlag,
-  roundFlagError,
   reviewerLabel,
   judgeCheckpoint,
   judgeRound,
@@ -39,15 +31,13 @@ import type { CheckpointReason, CheckpointRejection, DueState, Entry } from './r
 const command = hookCommand('record-pr-review.ts');
 const usage =
   '使い方:\n' +
-  `  ラウンドの記録: ${command} <このラウンドの指摘件数> [codex|fallback] [accepted]\n` +
+  `  ラウンドの記録: ${command} <このラウンドの指摘件数> [codex] [accepted]\n` +
   `  振り返りの記録: ${command} checkpoint <${CHECKPOINT_DECISIONS.join('|')}> [--deliberation <見直しの記録>] "<診断メモ>"\n` +
   `  ${ASKED} と、停滞・長期化での replan には --deliberation が要る（.claude/skills/rethink-before-asking/SKILL.md）。\n` +
   'クラウド用証跡: ラウンド引数に --base <git-ref> --evidence <report-path> を追加。レポート全文と HEAD/base/記録のハッシュを保存（自己申告）。\n' +
   '指摘に対応し終えたラウンドだけを記録する。指摘 0 件のラウンドは 0 を渡す。\n' +
-  'codex review でレビューしたラウンドは codex を渡す。codex が使えない環境で、codex の代わりに\n' +
-  '別のレビュアーが最後のラウンドを行ったときは fallback を渡す（`codex login status` が成功する\n' +
-  '環境では拒否する。その確認が時間内に終わらない・起動できないときも記録しない）。\n' +
-  'どちらも自己申告であり、hook は実行の有無を検証しない。虚偽の記録は\n' +
+  'レビューは、変更を書いた文脈を持たないサブエージェントか codex review で行い、codex review なら\n' +
+  'codex を渡す。記録は自己申告であり、hook は実行の有無を検証しない。虚偽の記録は\n' +
   '.claude/rules/agent-work-discipline.md のツール結果の捏造にあたる。\n' +
   'ユーザーが残る指摘を受け入れて途中収束させる場合は accepted も渡す（このときは\n' +
   '実際の指摘件数をそのまま記録し、0 だと偽らない）。\n' +
@@ -157,54 +147,8 @@ try {
 }
 const { flags: flagArgs, baseRef, evidencePath } = parsedArgs;
 
-if (
-  countArg === undefined ||
-  !/^\d+$/.test(countArg) ||
-  !flagArgs.every(isRoundFlag) ||
-  flagArgs.includes('before-feedback')
-) {
+if (countArg === undefined || !/^\d+$/.test(countArg) || !flagArgs.every(isRoundFlag)) {
   console.error(usage);
-  process.exit(1);
-}
-/**
- * codex review をこの環境で実行できるか。PATH にあるだけでは足りない: ツールのインストールで
- * 入っていても、ログインしていない、あるいは Codex 自身のネットワークを切ったサンドボックスの
- * 中では、レビューを実行できない。`codex login status` が時間内に終わらない・起動できないときは
- * unknown を返す（使えないと決めつけて fallback を通さない）。
- *
- * 判定は保存済みのログインを見る `codex login status` の終了コードだけに拠る。環境変数の API キー
- * だけで codex を動かしている環境は、使えない側に判定されうる。
- */
-function codexAvailability(): 'available' | 'unavailable' | 'unknown' {
-  if (process.env.CODEX_SANDBOX_NETWORK_DISABLED === '1') return 'unavailable';
-  const codex = Bun.which('codex');
-  if (codex === null) return 'unavailable';
-  let status: ReturnType<typeof Bun.spawnSync>;
-  try {
-    status = Bun.spawnSync([codex, 'login', 'status'], {
-      stdout: 'ignore',
-      stderr: 'ignore',
-      timeout: 10_000,
-    });
-  } catch {
-    // 起動自体の失敗（実行権限が無い、shim の先のインタプリタが無い等）は spawnSync が投げる
-    return 'unknown';
-  }
-  if (status.exitCode === null) return 'unknown';
-  return status.exitCode === 0 ? 'available' : 'unavailable';
-}
-
-// fallback は codex が使えない環境に限る。判定は fallback のときだけ行う（codex を起動するため）。
-const availability = flagArgs.includes('fallback') ? codexAvailability() : 'unavailable';
-if (availability === 'unknown') {
-  console.error(
-    '`codex login status` が終わらないか起動できず、codex を使えるか判定できませんでした。codex の状態を確かめてから、もう一度記録してください。',
-  );
-  process.exit(1);
-}
-const flagError = roundFlagError(flagArgs, availability === 'available');
-if (flagError !== null) {
-  console.error(flagError);
   process.exit(1);
 }
 // 追跡ファイルの変更だけを見る。レビュー対象は `git diff origin/<default-branch>...HEAD` で、
@@ -216,15 +160,7 @@ if (status.exitCode === 0 && status.text().trim()) {
   );
   process.exit(1);
 }
-const ordinaryReview = !flagArgs.includes('codex') && !flagArgs.includes('fallback');
-const externalReview = Bun.file(await externalReviewFile());
-const feedbackPending =
-  (await externalReview.exists()) && hasUnreviewedFeedback(await externalReview.text());
-const withoutPendingFeedback = ordinaryReview && !feedbackPending;
-const round = roundFromFlags(Number(countArg), await reviewTargetSha(), [
-  ...flagArgs,
-  ...(withoutPendingFeedback ? (['before-feedback'] as const) : []),
-]);
+const round = roundFromFlags(Number(countArg), await reviewTargetSha(), flagArgs);
 const verdict = judgeRound(await readEntries(), round);
 if (verdict.kind === 'blocked') {
   const rerun = `${command} ${[countArg, ...flagArgs].join(' ')}`;
@@ -316,10 +252,7 @@ await appendEntry(entry);
 if (evidence) await writeReviewEvidence(evidence);
 const state =
   verdict.convergence.kind === 'converged'
-    ? 'PR 作成前レビューは収束。' +
-      (feedbackPending && ordinaryReview
-        ? 'ただし外部指摘への対応としては未収束（最後のラウンドは codex review、codex が使えない環境では fallback のレビューで行う）'
-        : '既存 PR の外部指摘後は、指摘の観測以降に 2 ラウンドのレビュー（最後は codex review か fallback）が必要')
+    ? 'PR 作成前レビューは収束。既存 PR の外部指摘後は、指摘の観測以降に 2 ラウンドのレビューが必要'
     : `未収束（${convergenceReason(verdict.convergence)}）`;
 const flagText = flagArgs.map((flag) => `、${flag}`).join('');
 console.log(`ラウンド ${rounds.length} を記録（指摘 ${countArg} 件${flagText}）。${state}。`);
