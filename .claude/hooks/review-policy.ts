@@ -344,7 +344,8 @@ export interface DeliberationRef {
   digest: string;
 }
 
-export const deliberationTag = (ref: DeliberationRef): string => `[見直し ${ref.outcome} ${ref.digest}]`;
+export const deliberationTag = (ref: DeliberationRef): string =>
+  `[見直し ${ref.outcome} ${ref.digest}]`;
 
 /** 記録の指紋が、前の振り返り・相談のメモに残っているか。結論に関係なく、同じ記録は 1 回しか使えない。 */
 export const usesDeliberation = (note: string, ref: DeliberationRef): boolean =>
@@ -393,7 +394,9 @@ export function judgeCheckpoint(
       };
     }
     if (
-      history.some((entry) => entry.kind === 'checkpoint' && usesDeliberation(entry.note, deliberation))
+      history.some(
+        (entry) => entry.kind === 'checkpoint' && usesDeliberation(entry.note, deliberation),
+      )
     ) {
       return { kind: 'reject', rejection: { kind: 'reused_deliberation' } };
     }

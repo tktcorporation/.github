@@ -179,7 +179,9 @@ describe('renderMessage', () => {
     record.outcome = 'ask';
     record.options[0].costsMoney = true;
     const message = renderMessage(record);
-    expect(message.split('\n')[0]).toBe('どの方針で進めるか決めてください。おすすめは「段に分けた正規化」です。');
+    expect(message.split('\n')[0]).toBe(
+      'どの方針で進めるか決めてください。おすすめは「段に分けた正規化」です。',
+    );
     expect(message).toContain('お金がかかる');
   });
 });
@@ -226,7 +228,11 @@ describe('takeDeliberationArg', () => {
       deliberation: { outcome: 'proceed', digest: deliberationDigest(valid) },
       rest: ['診断', 'メモ'],
     });
-    expect(await takeDeliberationArg(['メモ'])).toEqual({ ok: true, deliberation: null, rest: ['メモ'] });
+    expect(await takeDeliberationArg(['メモ'])).toEqual({
+      ok: true,
+      deliberation: null,
+      rest: ['メモ'],
+    });
     expect(await takeDeliberationArg(['--deliberation'])).toMatchObject({ ok: false });
     expect(
       await takeDeliberationArg(['--deliberation', path, '--deliberation', path]),

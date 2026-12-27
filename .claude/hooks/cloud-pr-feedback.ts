@@ -276,7 +276,8 @@ export async function processCloudFeedback(
     return { ...summary, verdict: 'observed' };
   }
   if (mode === 'consult') {
-    if (deliberation === null) throw new Error('consult には見直しの記録（deliberation）が要ります');
+    if (deliberation === null)
+      throw new Error('consult には見直しの記録（deliberation）が要ります');
     if (
       observed.history.heads.length < EXTERNAL_REVIEW_LIMIT ||
       !needsUserDecision(observed.history)

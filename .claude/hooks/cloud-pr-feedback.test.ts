@@ -644,7 +644,12 @@ describe('connector feedback boundary', () => {
           };
         },
       },
-      { ...options, mode: 'consult', consultationNote: note, deliberation: '/work/deliberation.json' },
+      {
+        ...options,
+        mode: 'consult',
+        consultationNote: note,
+        deliberation: '/work/deliberation.json',
+      },
     );
     expect(result.kind).toBe('consulted');
     expect(commands.some((cmd) => cmd.startsWith('git push'))).toBe(false);

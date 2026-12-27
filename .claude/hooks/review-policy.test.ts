@@ -285,8 +285,10 @@ describe('judgeCheckpoint', () => {
       rejection: { kind: 'reused_deliberation' },
     });
     expect(
-      judgeCheckpoint(later, 'replan', note, head, { outcome: 'proceed', digest: '3333333333333333' })
-        .kind,
+      judgeCheckpoint(later, 'replan', note, head, {
+        outcome: 'proceed',
+        digest: '3333333333333333',
+      }).kind,
     ).toBe('accept');
   });
 

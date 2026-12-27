@@ -39,11 +39,11 @@ PR 作成後の追加コミットでセルフレビューを回すかどうか�
 
 `gh pr checks` は内部で GraphQL を使うので、GraphQL を拒否して REST だけを通す環境では失敗する。その環境では同じ情報を REST で読む。head の SHA は `git ls-remote origin refs/heads/<branch>` で取る。
 
-| 知りたいこと                          | REST の呼び出し                                                                                              |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| チェック（GitHub Actions など）の状態 | `gh api --paginate repos/<owner>/<repo>/commits/<sha>/check-runs --jq '.check_runs[] \| {name, status, conclusion}'`    |
-| 外部 CI がコミットに付けた状態        | `gh api --paginate repos/<owner>/<repo>/commits/<sha>/status --jq '.statuses[] \| {context, state}'`                    |
-| 失敗したジョブのログ                  | `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs`（job-id は check-run の `details_url` の末尾の数字） |
+| 知りたいこと                          | REST の呼び出し                                                                                                      |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| チェック（GitHub Actions など）の状態 | `gh api --paginate repos/<owner>/<repo>/commits/<sha>/check-runs --jq '.check_runs[] \| {name, status, conclusion}'` |
+| 外部 CI がコミットに付けた状態        | `gh api --paginate repos/<owner>/<repo>/commits/<sha>/status --jq '.statuses[] \| {context, state}'`                 |
+| 失敗したジョブのログ                  | `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs`（job-id は check-run の `details_url` の末尾の数字）        |
 
 `--watch` の代わりに、間隔を空けて読み直す（1 分未満の間隔で叩かない）。環境で何が使えるかは `bun "$CLAUDE_PROJECT_DIR"/.claude/hooks/github-doctor.ts` で確かめる。この診断は gh の有無と認証、REST と GraphQL のどちらが通るか、push のゲートが通るか、PR をどの経路で作るべきかを示し、何も書き換えない。
 
