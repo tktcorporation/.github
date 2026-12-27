@@ -9,12 +9,10 @@
  * CLI（`cli.ts`）が、足した文と確かめ方を示す。
  */
 import type { LegalDocument } from './config.ts';
+import { parse, type Expression, type Statement } from './vendor/babel-parser.js';
 
-/**
- * 公開ページに出る文面の 1 片（Markdown の 1 行、TypeScript の文字列か数値 1 つ）と、ファイルの中の行。
- * `code` は、値の中にある、文面そのものではない名前。文面が変わったかを比べるときだけ使う。
- */
-export type Prose = { readonly line: number; readonly text: string; readonly code?: true };
+/** 公開ページに出る文面の 1 片（Markdown の 1 行、TypeScript の値 1 つ）と、ファイルの中の行 */
+export type Prose = { readonly line: number; readonly text: string };
 
 /** frontmatter は公開ページに出ないので除く */
 function markdownProse(source: string): Prose[] {
@@ -26,157 +24,120 @@ function markdownProse(source: string): Prose[] {
     .filter(({ text }) => text.trim() !== '');
 }
 
-const TOKEN =
-  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`|[\w$]+|[[\](){};]/gu;
-/** 次の宣言や文の始まり。`;` を書かないファイルで、括弧の無い値の終わりになる */
-const NEXT_STATEMENT = /^(?:export|import|const|let|var|function|class|type|interface|enum)$/u;
-/** 行の頭から始まるブロックコメント。この中の古い宣言を、今の定数と取り違えないよう除く */
-const BLOCK_COMMENT = /^[ \t]*\/\*[\s\S]*?\*\//gmu;
-/** 大文字の定数の名前。宣言が見つからなくても参照とみなす */
-const CONSTANT_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/u;
-const DECLARED = /^(?:export )?(?:const|let) ([\w$]+)/gmu;
-const IMPORTED = /^import (?!type\b)([^;]*?)\bfrom\b/gmu;
+/** 読めない書き方。`message` に、どこの何が読めないかを書く */
+class Unreadable extends Error {}
 
-/** `as Name` や `satisfies readonly Name[]`、`Array<Name>` の、型の名前の手前 */
-const TYPE_POSITION = /(?:\b(?:as|satisfies)\s+(?:readonly\s+)?|<)$/u;
+/** 解析したファイル。1 つのファイルに複数の文書があっても、解析は 1 度で済ませる */
+const parsed = new Map<string, Map<string, Expression>>();
 
-/** 定数の値に並ぶもの。文字列 1 つか、ほかの定数の参照。文字列の中の参照（`${NAME}`）は、その位置に置く */
-type Reference = { readonly reference: string };
-type Item =
-  | Reference
-  | {
-      readonly line: number;
-      readonly pieces: readonly (string | Reference)[];
-      readonly code?: true;
-    };
-
-/** `NAME` か `NAME.key`。`NAME.key` は `constants` に並べられないので、読めない参照として挙がる */
-const PATH = /[\w$]+(?:\.[\w$]+)*/gu;
-/** ファイルの中で、値に出てきたら参照とみなす名前か。`NAME.key` は `NAME` で決める */
-function referenceIn(source: string): (path: string) => boolean {
-  const names = new Set([
-    ...[...source.matchAll(DECLARED)].map(([, name]) => name),
-    ...[...source.matchAll(IMPORTED)].flatMap(([, clause]) =>
-      (clause ?? '')
-        .replace(/\btype [\w$]+(?: as [\w$]+)?|(?:[\w$]+|\*) as /gu, '')
-        .match(/[\w$]+/gu),
-    ),
-  ]);
-  return (path) => {
-    const [name = ''] = path.split('.');
-    return CONSTANT_NAME.test(name) || names.has(name);
-  };
-}
-
-const unescaped = (text: string) =>
-  text.replace(/\\([\s\S])/gu, (_, escaped: string) => (/[nrt\n]/u.test(escaped) ? ' ' : escaped));
-
-/** TypeScript の定数の値。値の括弧が閉じるか、括弧の外の `;` か次の宣言までを読む */
-function readConstant(source: string, name: string, isReference: (path: string) => boolean) {
-  const declared = new RegExp(`^(?:export )?const ${name}\\b[^=]*=`, 'mu').exec(source);
-  const items: Item[] = [];
-  if (!declared) return items;
-  const line = (at: number) => source.slice(0, at).split('\n').length;
-  let depth = 0;
-  TOKEN.lastIndex = declared.index + declared[0].length;
-  for (let token = TOKEN.exec(source); token; token = TOKEN.exec(source)) {
-    const [text] = token;
-    if (depth === 0 && NEXT_STATEMENT.test(text)) break;
-    if (text.startsWith('`')) {
-      // 奇数番目が `${}` の中
-      const pieces = text
-        .slice(1, -1)
-        .split(/\$\{([^}]*)\}/u)
-        .flatMap((part, at) => {
-          if (at % 2 === 0) return [unescaped(part)];
-          const references = (part.match(PATH) ?? []).filter(isReference);
-          // 名前だけの `${NAME}` は埋め込む。式の中の参照は、読めない参照として挙げる
-          return references.length > 0 ? [{ reference: part.trim() }] : [`\${${part}}`];
-        });
-      items.push({ line: line(token.index), pieces });
-    } else if (/^["']/u.test(text))
-      items.push({ line: line(token.index), pieces: [unescaped(text.slice(1, -1))] });
-    else if (/^[[({]$/u.test(text)) depth += 1;
-    else if (/^[\])}]$/u.test(text)) depth -= 1;
-    else if (/^\d/u.test(text)) items.push({ line: line(token.index), pieces: [text] });
-    else if (/^[\w$]/u.test(text)) {
-      const before = source.slice(Math.max(0, token.index - 24), token.index);
-      const [path = text] = source.slice(token.index).match(PATH) ?? [];
-      TOKEN.lastIndex = token.index + path.length;
-      const key = /^\s*:/u.test(source.slice(TOKEN.lastIndex, TOKEN.lastIndex + 40));
-      const type = /^(?:as|const|satisfies|readonly)$/u.test(path) || TYPE_POSITION.test(before);
-      const member = /(?<!\.\.)\.$/u.test(before);
-      // キーの名前と型の注記は、文面に関わらない
-      if (key || type) continue;
-      if (isReference(path) && !member) items.push({ reference: path });
-      // 知らない名前も捨てずに残す。文面を差し替えた変更を、読めないまま見落とさないため
-      else items.push({ line: line(token.index), pieces: [path], code: true });
-    }
-    if (depth === 0 && /^[\])};]$/u.test(text)) break;
+/** ファイルの直下の `const` の、名前と値 */
+function readConstants(path: string, source: string): Map<string, Expression> {
+  const known = parsed.get(source);
+  if (known) return known;
+  const plugins = ['typescript', ...(/x$/u.test(path) ? ['jsx'] : [])];
+  let body: readonly Statement[];
+  try {
+    ({ body } = parse(source, { sourceType: 'module', plugins }).program);
+  } catch (error) {
+    throw new Unreadable(`構文の誤り: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return items;
+  const constants = new Map(
+    body
+      .map((statement) => statement.declaration ?? statement)
+      .filter(({ kind }) => kind === 'const')
+      .flatMap(({ declarations }) => declarations ?? [])
+      .flatMap(({ id, init }) => (id.name !== undefined && init ? [[id.name, init] as const] : [])),
+  );
+  parsed.set(source, constants);
+  return constants;
 }
-
-const referencesOf = (items: readonly Item[]): string[] =>
-  items
-    .flatMap((item) => ('reference' in item ? [item] : item.pieces))
-    .flatMap((piece) => (typeof piece === 'string' ? [] : [piece.reference]));
 
 /**
- * 文書の文面と、検査できていない所の名前。文面を 1 つも読めなかった定数（Markdown なら `path`）と、文面が参照して
- * いるのに `constants` に無い定数を挙げる。検査する文面が黙って減らないよう、呼び出し側は `unread` を失敗にする。
+ * 値に含まれる文面を、出てくる順に返す。キーの名前、型、コメント、引用符の種類は含まない。参照する定数は、その位置に
+ * 展開する。文を定数へ切り出すだけなら同じ文面のままで、参照を外す・並べ替える変更は違う文面になる。
  *
- * 参照先の文面は、参照した位置に埋め込んで読む。文を定数へ切り出すだけなら同じ文面のままで、参照を外す・並べ替える
- * 変更は違う文面になる。
+ * 読める形だけを挙げ、ほかの形は止める。飛ばすと、文面が変わっても見落とすため。
+ */
+function proseOf(
+  node: Expression,
+  constants: ReadonlyMap<string, Expression>,
+  within: readonly string[],
+): Prose[] {
+  const { line } = node.loc.start;
+  const read = (part: Expression) => proseOf(part, constants, within);
+  const joined = (part: Expression) =>
+    read(part)
+      .map(({ text }) => text)
+      .join(' ');
+  switch (node.type) {
+    case 'StringLiteral':
+    case 'NumericLiteral':
+    case 'BooleanLiteral':
+      return [{ line, text: String(node.value) }];
+    case 'NullLiteral':
+      return [{ line, text: 'null' }];
+    case 'TemplateLiteral': {
+      const { quasis, expressions } = node;
+      const text = quasis.map(({ value }, at) => {
+        const embedded = expressions[at];
+        return value.cooked + (embedded ? joined(embedded) : '');
+      });
+      return [{ line, text: text.join('') }];
+    }
+    case 'ArrayExpression':
+      return node.elements.flatMap(read);
+    case 'ObjectExpression':
+      return node.properties.flatMap(read);
+    case 'SpreadElement':
+      return read(node.argument);
+    case 'TSAsExpression':
+    case 'TSSatisfiesExpression':
+    case 'TSNonNullExpression':
+      return read(node.expression);
+    case 'ObjectProperty':
+      if (!node.computed) return read(node.value);
+      break;
+    case 'BinaryExpression':
+      if (node.operator === '+') return [{ line, text: joined(node.left) + joined(node.right) }];
+      break;
+    case 'Identifier': {
+      const value = constants.get(node.name);
+      if (value && !within.includes(node.name))
+        return proseOf(value, constants, [...within, node.name]);
+      throw new Unreadable(`${line} 行目の ${node.name}`);
+    }
+  }
+  throw new Unreadable(`${line} 行目の ${node.type}`);
+}
+
+/**
+ * 文書の文面と、読めなかった所。検査する文面が黙って減らないよう、呼び出し側は `unread` を失敗にする。
+ * 定数の間には区切りを置く。定数をまたいで文を移した変更を、同じ文面とみなさないため。
  */
 export function readProse(
   document: LegalDocument,
   file: string,
-): { readonly prose: Prose[]; readonly unread: string[] } {
+): { readonly prose: Prose[]; readonly unread: string | undefined } {
   if (!document.constants) {
     const prose = markdownProse(file);
-    return { prose, unread: prose.length === 0 ? [document.path] : [] };
+    return { prose, unread: prose.length === 0 ? '文が 1 つも無い' : undefined };
   }
-  // 行の番号が変わらないよう、改行は残す
-  const source = file.replace(BLOCK_COMMENT, (comment) => comment.replace(/[^\n]/gu, ' '));
-  const isReference = referenceIn(source);
-  const constants = new Map(
-    document.constants.map((name) => [name, readConstant(source, name, isReference)]),
-  );
-  const expand = (name: string, within: readonly string[] = []): Prose[] => {
-    if (within.includes(name)) return [];
-    const inner = [...within, name];
-    return (constants.get(name) ?? []).flatMap((item) =>
-      'reference' in item
-        ? expand(item.reference, inner)
-        : [
-            {
-              ...(item.code && { code: item.code }),
-              line: item.line,
-              text: item.pieces.map((piece) => inline(piece, inner)).join(''),
-            },
-          ],
-    );
-  };
-  const inline = (piece: string | Reference, within: readonly string[]) =>
-    typeof piece === 'string'
-      ? piece
-      : expand(piece.reference, within)
-          .map(({ text }) => text)
-          .join(' ');
-  const referenced = [...constants.values()].flatMap(referencesOf);
-  const empty = [...constants]
-    .filter(([, items]) => items.every((item) => 'code' in item))
-    .map(([name]) => name);
-  return {
-    // 参照されていない定数の間に区切りを置く。参照を外された定数が続きに並んで、同じ文面に見えないようにする
-    prose: [...constants.keys()]
-      .filter((name) => !referenced.includes(name))
-      .map((name) => expand(name))
-      .filter((part) => part.length > 0)
-      .flatMap((part, at) => [...(at > 0 ? [{ line: 1, text: '---' }] : []), ...part]),
-    unread: [...new Set([...empty, ...referenced.filter((name) => !constants.has(name))])],
-  };
+  try {
+    const constants = readConstants(document.path, file);
+    const parts = document.constants.map((name) => {
+      const value = constants.get(name);
+      const prose = value ? proseOf(value, constants, [name]) : [];
+      if (prose.length === 0) throw new Unreadable(`文面の無い定数 ${name}`);
+      return prose;
+    });
+    return {
+      prose: parts.flatMap((part, at) => [...(at > 0 ? [{ line: 1, text: '---' }] : []), ...part]),
+      unread: undefined,
+    };
+  } catch (error) {
+    if (error instanceof Unreadable) return { prose: [], unread: error.message };
+    throw error;
+  }
 }
 
 type WordingRule = {
@@ -230,8 +191,7 @@ export function findWordingProblems(
   prose: readonly Prose[],
 ): WordingProblem[] {
   const rules = WORDING_RULES.filter((rule) => !rule.durationsOnly || document.forbidsDurations);
-  return prose.flatMap(({ line, text, code }) => {
-    if (code) return [];
+  return prose.flatMap(({ line, text }) => {
     const checked = (document.exemptions ?? [])
       .reduce((left, exemption) => left.replaceAll(exemption.text, ' '), text)
       .replace(NOT_PROSE, ' ')
@@ -251,7 +211,7 @@ const normalized = (text: string) => text.replace(/\s+/gu, ' ').trim();
 /** 公開ページに出る文を、文書の順に返す。1 片の中を句点で区切る */
 const sentences = (prose: readonly Prose[]) =>
   prose
-    .flatMap(({ text, code }) => (code ? [] : text.split(/(?<=。)|(?<=[.!?])\s+(?=[A-Z])/u)))
+    .flatMap(({ text }) => text.split(/(?<=。)|(?<=[.!?])\s+(?=[A-Z])/u))
     .map(normalized)
     .filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
 

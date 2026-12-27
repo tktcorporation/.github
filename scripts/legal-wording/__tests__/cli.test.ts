@@ -120,7 +120,7 @@ describe('lint と CI', () => {
 
   test('文面の定数が無くなれば落ちる', () => {
     write('copy.ts', 'export const MENU = "保存";\n');
-    expect(check().err).toContain('文面（POLICY）を読めません');
+    expect(check().err).toContain('文面を読めません（文面の無い定数 POLICY）');
   });
 
   test('文面の定数を改名した変更でも、base の文面と比べる', () => {
@@ -433,10 +433,10 @@ describe('エージェントのフック', () => {
     expect(hook()).toBe('');
   });
 
-  test('並べていない定数の参照を足したときも、その場で伝える', () => {
+  test('読めない書き方を足したときも、その場で伝える', () => {
     expect(hook()).toBe('');
-    write('copy.ts', `const EXTRA = "追加";\nexport const POLICY = ["${BASE}", EXTRA];\n`);
-    expect(hook()).toContain('EXTRA');
+    write('copy.ts', `export const POLICY = ["${BASE}", extra()];\n`);
+    expect(hook()).toContain('CallExpression');
   });
 
   test('設定の無いリポジトリでは何もしない', () => {

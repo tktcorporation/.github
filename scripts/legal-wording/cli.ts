@@ -29,6 +29,7 @@ import {
 } from './wording.ts';
 
 const SKILL = '.claude/skills/legal-doc-writing/SKILL.md';
+const README = 'scripts/legal-wording/README.md';
 const PRINCIPLES = 'docs/legal/policy-principles.md';
 /** スキルのうち、文を書いた直後に要る節の見出し */
 const CRITERIA_HEADING = '## 1 文ずつ確かめる';
@@ -166,9 +167,9 @@ const parents = git('rev-parse', `${target}^@`)?.split('\n').filter(Boolean) ?? 
 
 for (const document of config.documents) {
   const { prose: head, unread } = readProse(document, read(document.path));
-  if (unread.length > 0)
+  if (unread !== undefined)
     throw new Error(
-      `${document.path} から${document.name}の文面（${unread.join('・')}）を読めません。文面を持つ定数は、参照先も含めてこのファイルの中で宣言し（import した定数と、NAME.key の形の参照は読めません）、${CONFIG_PATH} の constants に並べてください`,
+      `${document.path} から${document.name}の文面を読めません（${unread}）。読める書き方は ${README} にあります`,
     );
   const unchanged = (ref: string) =>
     comparable(versionAt(ref, document)?.prose ?? []) === comparable(head);
