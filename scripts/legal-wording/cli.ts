@@ -79,7 +79,8 @@ function candidate(): string {
     must('read-tree', parents[0] ?? '--empty');
     const { documents } = parseConfig(readFileSync(join(root, CONFIG_PATH), 'utf8'));
     const paths = documents.flatMap(({ path, revision }) => [path, revision.path]);
-    must('add', '--force', '--', CONFIG_PATH, ...new Set(paths));
+    // 作業ツリーに無いファイルは、候補のコミットからも外す
+    must('update-index', '--add', '--remove', '--', CONFIG_PATH, ...new Set(paths));
   }
   const from = parents.flatMap((ref) => ['-p', ref]);
   return must('commit-tree', must('write-tree'), ...from, '-m', 'candidate');
@@ -166,11 +167,13 @@ let writtenByCommit = false;
 const parents = git('rev-parse', `${target}^@`)?.split('\n').filter(Boolean) ?? [];
 
 for (const document of config.documents) {
-  const { prose: head, unread } = readProse(document, read(document.path));
-  if (unread !== undefined)
-    throw new Error(
+  const { prose: head, unread } = readProse(document, show(target, document.path) ?? '');
+  if (unread !== undefined) {
+    problems.push(
       `${document.path} から${document.name}の文面を読めません（${unread}）。読める書き方は ${README} にあります`,
     );
+    continue;
+  }
   const unchanged = (ref: string) =>
     comparable(versionAt(ref, document)?.prose ?? []) === comparable(head);
   if (!parents.some(unchanged)) writtenByCommit = true;
@@ -192,9 +195,11 @@ for (const document of config.documents) {
   const before = base === undefined ? undefined : versionAt(base, document);
   if (before === undefined) uncompared.push(document.name);
   if (base === undefined) continue;
-  // 新しい文書では、すべての文が足した文になる
-  const sentences = addedSentences(before?.prose ?? [], head);
-  added.push(...sentences.map((sentence) => `${document.name}: ${sentence}`));
+  // 新しい文書と、base の文面を読めない文書では、すべての文が足した文になる
+  const past = before?.prose ?? [];
+  const changed = comparable(past) !== comparable(head);
+  if (changed)
+    added.push(...addedSentences(past, head).map((sentence) => `${document.name}: ${sentence}`));
   if (before === undefined) continue;
   if (before.revision !== undefined && isRevisionReverted(before.revision, current)) {
     problems.push(
@@ -202,7 +207,7 @@ for (const document of config.documents) {
     );
     continue;
   }
-  if (comparable(before.prose) === comparable(head)) continue;
+  if (!changed) continue;
   const revision = { base: before.revision ?? '', head: current };
   if (isRevisionStale(document, revision, (day) => writtenBy(day, document, base)))
     problems.push(
@@ -237,7 +242,7 @@ if (guideOnly) {
   } else if (!quiet && uncompared.length > 0) {
     console.log('✅ 法的文書に実装の細部はありません');
     console.warn(
-      `⚠ 比べる元の文面が無いので、改訂日は確かめていません（${uncompared.join('・')}）`,
+      `⚠ 比べる元の文面が無いので、${base === undefined ? '改訂日と足した文' : '改訂日'}は確かめていません（${uncompared.join('・')}）`,
     );
   } else if (!quiet) {
     console.log('✅ 法的文書に実装の細部は無く、改訂日も文面に合っています');

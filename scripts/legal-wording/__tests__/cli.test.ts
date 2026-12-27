@@ -187,6 +187,17 @@ describe('lint と CI', () => {
     expect(err).toContain('確かめていません（規約）');
   });
 
+  test('折り返しを変えただけなら、足した文を出さない', () => {
+    configure({ more: 'terms.md' });
+    write('terms.md', 'We collect your name and email.\n');
+    commit('規約', '2026-01-02T00:00:00+09:00');
+    git('branch', '-qf', 'main');
+    write('terms.md', 'We collect your name\nand email.\n');
+    const { code, out } = check();
+    expect(code).toBe(0);
+    expect(out).not.toContain('足した文');
+  });
+
   test('比べる元の文面が無ければ、確かめていないことを伝える', () => {
     git('branch', '-qD', 'main');
     copy(PLAIN);
@@ -450,9 +461,9 @@ describe('エージェントのフック', () => {
 
   test('文書のファイルが無い間も、ほかの文書の変更を伝える', () => {
     configure({ more: 'terms.md' });
-    expect(hook()).toContain('terms.md');
+    expect(hook()).toContain('terms.md から規約の文面を読めません');
     copy(DETAILED);
-    expect(hook()).not.toBe('');
+    expect(hook()).toContain('「ブラウザごと」');
   });
 
   test('設定の無いリポジトリでは何もしない', () => {
