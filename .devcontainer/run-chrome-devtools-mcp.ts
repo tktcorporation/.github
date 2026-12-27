@@ -4,7 +4,11 @@ import { join } from 'node:path';
 const home = process.env.HOME;
 if (!home) throw new Error('HOME is required');
 const matches = [
-  ...new Bun.Glob('.cache/ms-playwright/chromium-*/chrome-linux/chrome').scanSync({ cwd: home }),
+  ...new Bun.Glob('.cache/ms-playwright/chromium-*/chrome-linux/chrome').scanSync({
+    cwd: home,
+    // `.cache` を辿る。Bun の版によっては既定で隠しディレクトリを飛ばす
+    dot: true,
+  }),
 ];
 const chromium = matches[0] ? join(home, matches[0]) : '';
 if (!chromium) throw new Error('Playwright Chromium was not found');

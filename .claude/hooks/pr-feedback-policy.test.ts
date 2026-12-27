@@ -76,6 +76,10 @@ describe('外部レビューの往復', () => {
   });
 });
 
+test('外部の指摘が無い PR への push は、レビューの記録が無くても通す', () => {
+  expect(judgeExternalPush(newExternalReviewHistory(42), [], 'a')).toBe('allow');
+});
+
 test('push は最新の指摘後に現在の HEAD で収束した場合だけ通す', () => {
   const history = observe(newExternalReviewHistory(42), 'a', 'one', 2);
   const rounds = [
@@ -97,6 +101,16 @@ test('push は最新の指摘後に現在の HEAD で収束した場合だけ通
       true,
     ),
   ).toBe('allow');
+  // 通過を記録した後に push が失敗し、別のコミットのレビューに指摘が残った場合は通さない。
+  const passed = [...rounds, rounds[0], rounds[1]];
+  expect(judgeExternalPush(markFeedbackReviewed(history), passed, 'a')).toBe('allow');
+  expect(
+    judgeExternalPush(
+      markFeedbackReviewed(history),
+      [...passed, { count: 2, sha: 'b', reviewer: 'other', accepted: false }],
+      'b',
+    ),
+  ).toBe('review_locally');
   const third = observe(observe(history, 'b', 'two', 3), 'c', 'three', 3);
   expect(judgeExternalPush(third, rounds, 'a')).toBe('consult_user');
 });

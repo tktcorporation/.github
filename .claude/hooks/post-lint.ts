@@ -11,13 +11,12 @@ const result = await runMiseTask('claude-postedit', [file], 120_000);
 if (result.exitCode === 0) process.exit(0);
 const message = result.timedOut
   ? 'claude-postedit がタイムアウトしました（120秒超過）。'
-  : result.output;
-if (message)
-  console.log(
-    JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PostToolUse',
-        additionalContext: `⚠ post-edit check failed:\n${message}\nFix these issues before proceeding.`,
-      },
-    }),
-  );
+  : result.output || `claude-postedit が終了コード ${result.exitCode} で失敗しました（出力なし）。`;
+console.log(
+  JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PostToolUse',
+      additionalContext: `⚠ post-edit check failed:\n${message}\nFix these issues before proceeding.`,
+    },
+  }),
+);

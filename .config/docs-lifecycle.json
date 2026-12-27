@@ -26,6 +26,7 @@
   "referenceIgnoreFrom": [
     "scripts/docs-lifecycle/__tests__/**",
     ".changeset/*.md",
-    "**/CHANGELOG.md"
+    "**/CHANGELOG.md",
+    ".claude/skills/legal-doc-writing/SKILL.md"
   ]
 }
