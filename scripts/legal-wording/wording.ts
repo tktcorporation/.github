@@ -10,8 +10,11 @@
  */
 import type { LegalDocument } from './config.ts';
 
-/** 公開ページに出る文面の 1 片（Markdown の 1 行、TypeScript の文字列 1 つ）と、ファイルの中の行 */
-export type Prose = { readonly line: number; readonly text: string };
+/**
+ * 公開ページに出る文面の 1 片（Markdown の 1 行、TypeScript の文字列か数値 1 つ）と、ファイルの中の行。
+ * `code` は、値の中にある、文面そのものではない名前。文面が変わったかを比べるときだけ使う。
+ */
+export type Prose = { readonly line: number; readonly text: string; readonly code?: true };
 
 /** frontmatter は公開ページに出ないので除く */
 function markdownProse(source: string): Prose[] {
@@ -34,9 +37,18 @@ const CONSTANT_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/u;
 const DECLARED = /^(?:export )?(?:const|let) ([\w$]+)/gmu;
 const IMPORTED = /^import (?!type\b)([^;]*?)\bfrom\b/gmu;
 
+/** `as Name` や `satisfies readonly Name[]`、`Array<Name>` の、型の名前の手前 */
+const TYPE_POSITION = /(?:\b(?:as|satisfies)\s+(?:readonly\s+)?|<)$/u;
+
 /** 定数の値に並ぶもの。文字列 1 つか、ほかの定数の参照。文字列の中の参照（`${NAME}`）は、その位置に置く */
 type Reference = { readonly reference: string };
-type Item = Reference | { readonly line: number; readonly pieces: readonly (string | Reference)[] };
+type Item =
+  | Reference
+  | {
+      readonly line: number;
+      readonly pieces: readonly (string | Reference)[];
+      readonly code?: true;
+    };
 
 /** `NAME` か `NAME.key`。`NAME.key` は `constants` に並べられないので、読めない参照として挙がる */
 const PATH = /[\w$]+(?:\.[\w$]+)*/gu;
@@ -45,7 +57,9 @@ function referenceIn(source: string): (path: string) => boolean {
   const names = new Set([
     ...[...source.matchAll(DECLARED)].map(([, name]) => name),
     ...[...source.matchAll(IMPORTED)].flatMap(([, clause]) =>
-      (clause ?? '').replace(/\btype [\w$]+|(?:[\w$]+|\*) as /gu, '').match(/[\w$]+/gu),
+      (clause ?? '')
+        .replace(/\btype [\w$]+(?: as [\w$]+)?|(?:[\w$]+|\*) as /gu, '')
+        .match(/[\w$]+/gu),
     ),
   ]);
   return (path) => {
@@ -76,21 +90,27 @@ function readConstant(source: string, name: string, isReference: (path: string) 
         .flatMap((part, at) => {
           if (at % 2 === 0) return [unescaped(part)];
           const references = (part.match(PATH) ?? []).filter(isReference);
-          return references.length > 0 ? references.map((reference) => ({ reference })) : [' '];
+          // 名前だけの `${NAME}` は埋め込む。式の中の参照は、読めない参照として挙げる
+          return references.length > 0 ? [{ reference: part.trim() }] : [`\${${part}}`];
         });
       items.push({ line: line(token.index), pieces });
     } else if (/^["']/u.test(text))
       items.push({ line: line(token.index), pieces: [unescaped(text.slice(1, -1))] });
     else if (/^[[({]$/u.test(text)) depth += 1;
     else if (/^[\])}]$/u.test(text)) depth -= 1;
-    else if (isReference(text)) {
-      const before = source.slice(Math.max(0, token.index - 12), token.index);
+    else if (/^\d/u.test(text)) items.push({ line: line(token.index), pieces: [text] });
+    else if (/^[\w$]/u.test(text)) {
+      const before = source.slice(Math.max(0, token.index - 24), token.index);
       const [path = text] = source.slice(token.index).match(PATH) ?? [];
       TOKEN.lastIndex = token.index + path.length;
-      // `x.name`、キーの `name:`、型の `as Name` は参照ではない。`...name` は参照
-      const other = /(?<!\.\.)\.$|\b(?:as|satisfies)\s+$/u.test(before);
       const key = /^\s*:/u.test(source.slice(TOKEN.lastIndex, TOKEN.lastIndex + 40));
-      if (!other && !key) items.push({ reference: path });
+      const type = /^(?:as|const|satisfies|readonly)$/u.test(path) || TYPE_POSITION.test(before);
+      const member = /(?<!\.\.)\.$/u.test(before);
+      // キーの名前と型の注記は、文面に関わらない
+      if (key || type) continue;
+      if (isReference(path) && !member) items.push({ reference: path });
+      // 知らない名前も捨てずに残す。文面を差し替えた変更を、読めないまま見落とさないため
+      else items.push({ line: line(token.index), pieces: [path], code: true });
     }
     if (depth === 0 && /^[\])};]$/u.test(text)) break;
   }
@@ -129,7 +149,13 @@ export function readProse(
     return (constants.get(name) ?? []).flatMap((item) =>
       'reference' in item
         ? expand(item.reference, inner)
-        : [{ line: item.line, text: item.pieces.map((piece) => inline(piece, inner)).join('') }],
+        : [
+            {
+              ...(item.code && { code: item.code }),
+              line: item.line,
+              text: item.pieces.map((piece) => inline(piece, inner)).join(''),
+            },
+          ],
     );
   };
   const inline = (piece: string | Reference, within: readonly string[]) =>
@@ -139,7 +165,9 @@ export function readProse(
           .map(({ text }) => text)
           .join(' ');
   const referenced = [...constants.values()].flatMap(referencesOf);
-  const empty = [...constants].filter(([, items]) => items.length === 0).map(([name]) => name);
+  const empty = [...constants]
+    .filter(([, items]) => items.every((item) => 'code' in item))
+    .map(([name]) => name);
   return {
     // 参照されていない定数の間に区切りを置く。参照を外された定数が続きに並んで、同じ文面に見えないようにする
     prose: [...constants.keys()]
@@ -202,7 +230,8 @@ export function findWordingProblems(
   prose: readonly Prose[],
 ): WordingProblem[] {
   const rules = WORDING_RULES.filter((rule) => !rule.durationsOnly || document.forbidsDurations);
-  return prose.flatMap(({ line, text }) => {
+  return prose.flatMap(({ line, text, code }) => {
+    if (code) return [];
     const checked = (document.exemptions ?? [])
       .reduce((left, exemption) => left.replaceAll(exemption.text, ' '), text)
       .replace(NOT_PROSE, ' ')
@@ -222,7 +251,7 @@ const normalized = (text: string) => text.replace(/\s+/gu, ' ').trim();
 /** 公開ページに出る文を、文書の順に返す。1 片の中を句点で区切る */
 const sentences = (prose: readonly Prose[]) =>
   prose
-    .flatMap(({ text }) => text.split(/(?<=。)|(?<=[.!?])\s+(?=[A-Z])/u))
+    .flatMap(({ text, code }) => (code ? [] : text.split(/(?<=。)|(?<=[.!?])\s+(?=[A-Z])/u)))
     .map(normalized)
     .filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
 

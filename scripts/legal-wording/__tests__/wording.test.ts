@@ -100,12 +100,29 @@ describe('文面の読み取り', () => {
       expect(read('[{ value: NOTICE.support }]', notice).unread).toEqual(['NOTICE.support']);
     });
 
+    test('数値・番号・宣言の見つからない名前も、変われば違う文面になる', () => {
+      for (const [before, after] of [
+        ['[{ days: 30 }]', '[{ days: 90 }]'],
+        ['[`${30}日`]', '[`${90}日`]'],
+        ['["a", list[0]]', '["a", list[1]]'],
+        ['[{ mail: __APP_MAIL__ }, "a"]', '[{ mail: __APP_OTHER__ }, "a"]'],
+        ['[`連絡先は${__APP_MAIL__}`]', '[`連絡先は${__APP_OTHER__}`]'],
+      ])
+        expect(texts(`${after}`)).not.toBe(texts(`${before}`));
+    });
+
+    test('数値の定数は、埋め込んだ文の期間として読む', () => {
+      const { prose, unread } = read('[`${NOTICE}日で消します`]', 'const NOTICE = 30;');
+      expect(unread).toEqual([]);
+      expect(findWordingProblems(markdown, prose).map(({ text }) => text)).toEqual(['30日']);
+    });
+
     test('型の注記と、別名の import は参照とみなさない', () => {
       const { prose, unread } = read(
-        '[{ items: ["a"] as const, n: NOTICE } satisfies Section]',
+        '[{ items: ["a"] as const, n: NOTICE } satisfies readonly Section[]]',
         [
           'import { Section } from "./types";',
-          'import { a as b } from "./other";',
+          'import { a as b, type c as d } from "./other";',
           'const NOTICE = "c";',
         ].join('\n'),
       );
