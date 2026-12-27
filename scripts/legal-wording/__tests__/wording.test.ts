@@ -172,10 +172,10 @@ describe('変わった文と改訂日', () => {
       addedSentences(prose('取得します。使います。'), prose('取得します。分析に使います。')),
     ).toEqual(['分析に使います。']);
     expect(comparable(prose('a  b'))).toBe(comparable(prose('a b')));
-    expect(comparable(prose('情報を、\n取得します。'))).toBe(
-      comparable(prose('情報を、取得します。')),
-    );
     expect(comparable(prose('a b'))).not.toBe(comparable(prose('ab')));
+    expect(comparable([...prose('提供しない'), ...prose('情報')])).not.toBe(
+      comparable(prose('提供しない情報')),
+    );
   });
 
   test('改訂日の正本から値を読む', () => {
