@@ -80,7 +80,7 @@ function candidate(): string {
     const { documents } = parseConfig(readFileSync(join(root, CONFIG_PATH), 'utf8'));
     const paths = documents.flatMap(({ path, revision }) => [path, revision.path]);
     // 作業ツリーに無いファイルは、候補のコミットからも外す
-    must('update-index', '--add', '--remove', '--', CONFIG_PATH, ...new Set(paths));
+    must('update-index', '--add', '--remove', '--replace', '--', CONFIG_PATH, ...new Set(paths));
   }
   const from = parents.flatMap((ref) => ['-p', ref]);
   return must('commit-tree', must('write-tree'), ...from, '-m', 'candidate');
@@ -95,13 +95,9 @@ function show(ref: string, path: string): string | undefined {
   return shown.get(at);
 }
 
-/** 検査する中身 */
-function read(path: string): string {
-  const text = show(target, path);
-  if (text === undefined) throw new Error(`${path} が検査する中身にありません`);
-  return text;
-}
-const config = parseConfig(read(CONFIG_PATH));
+const settings = show(target, CONFIG_PATH);
+if (settings === undefined) throw new Error(`${CONFIG_PATH} が検査する中身にありません`);
+const config = parseConfig(settings);
 env.TZ = config.timeZone;
 
 /** 過去の版の文面と改訂日。文面を別の場所へ移した変更でも比べられるよう、その版の設定で読む */
@@ -167,7 +163,14 @@ let writtenByCommit = false;
 const parents = git('rev-parse', `${target}^@`)?.split('\n').filter(Boolean) ?? [];
 
 for (const document of config.documents) {
-  const { prose: head, unread } = readProse(document, show(target, document.path) ?? '');
+  const file = show(target, document.path);
+  if (file === undefined) {
+    problems.push(
+      `${document.path}（${document.name}）が検査する中身にありません。移したなら、${CONFIG_PATH} の path を直してください`,
+    );
+    continue;
+  }
+  const { prose: head, unread } = readProse(document, file);
   if (unread !== undefined) {
     problems.push(
       `${document.path} から${document.name}の文面を読めません（${unread}）。読める書き方は ${README} にあります`,
@@ -183,7 +186,7 @@ for (const document of config.documents) {
     );
 
   const { path, pattern, everyChange } = document.revision;
-  const current = readRevision(document, read(path));
+  const current = readRevision(document, show(target, path) ?? '');
   if (current === undefined || (!everyChange && !startsWithDate(current))) {
     const expected = everyChange
       ? ''

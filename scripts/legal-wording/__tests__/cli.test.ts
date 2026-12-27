@@ -461,7 +461,7 @@ describe('エージェントのフック', () => {
 
   test('文書のファイルが無い間も、ほかの文書の変更を伝える', () => {
     configure({ more: 'terms.md' });
-    expect(hook()).toContain('terms.md から規約の文面を読めません');
+    expect(hook()).toContain('terms.md（規約）が検査する中身にありません');
     copy(DETAILED);
     expect(hook()).toContain('「ブラウザごと」');
   });
