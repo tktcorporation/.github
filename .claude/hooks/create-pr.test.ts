@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EXIT_CODE, parseArgs } from './create-pr.ts';
+import { EXIT_CODE, followUpNote, parseArgs } from './create-pr.ts';
 import { pathWithoutGh, pullRow, writeFakeGh } from './fake-gh.ts';
 import { attest, fakeGitHubCheckout, git, neutralEnv } from './fake-github-checkout.ts';
 import type { FakeGitHubCheckout } from './fake-github-checkout.ts';
@@ -151,6 +151,40 @@ async function stackedCheckout(): Promise<FakeGitHubCheckout> {
 /** 作成要求への応答。head は既定で確かめた SHA と同じにする。 */
 const createdResponse = (headSha: string, baseRef = 'main'): string =>
   JSON.stringify(pullRow(7, headSha, baseRef));
+
+describe('PR に後から届く指摘を拾う案内', () => {
+  test('拾う手段をホストごとに示し、手段の無いホストには読み直しを求める', () => {
+    expect(followUpNote('claude-code-cloud')).toContain('subscribe_pr_activity');
+    expect(followUpNote('claude-code')).toContain('/autofix-pr');
+    for (const host of ['codex', 'cursor', 'unknown'] as const) {
+      const note = followUpNote(host);
+      expect(note).toContain('PR を読み直し');
+      expect(note).not.toMatch(/subscribe_pr_activity|autofix-pr/u);
+    }
+  });
+
+  test(
+    'PR があるときだけ、動いているホストの案内を標準エラーに書く',
+    async () => {
+      const repo = await fakeGitHubCheckout(root);
+      await attest(repo);
+      const cloud = { CLAUDE_CODE_REMOTE: 'true' };
+      const created = await run(repo, 'full', {
+        ...cloud,
+        FAKE_GH_CREATED: createdResponse(repo.sha),
+      });
+      const existing = await run(repo, 'full', {
+        ...cloud,
+        FAKE_GH_PULLS: JSON.stringify([pullRow(42, repo.sha)]),
+      });
+      for (const result of [created, existing])
+        expect(result.stderr).toContain('subscribe_pr_activity');
+      const refused = await run(repo, 'missing', cloud);
+      expect(refused.stderr).not.toContain('subscribe_pr_activity');
+    },
+    CASE_TIMEOUT_MS,
+  );
+});
 
 describe('create-pr.ts の環境マトリクス', () => {
   for (const row of TABLE) {
