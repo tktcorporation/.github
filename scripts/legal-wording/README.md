@@ -1,0 +1,46 @@
+# legal-wording
+
+利用規約・プライバシーポリシー・特定商取引法に基づく表記が、書きすぎになるのを防ぐ検査。書き方の基準は
+[legal-doc-writing スキル](../../.claude/skills/legal-doc-writing/SKILL.md) が持つ。
+
+| 起きたこと                                                                             | 動き                                                                               |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| 保存や通信の方式、コマンド名、記録の単位、（期間を書かないと決めた文書で）日数が入った | lint・コミット前・CI が落ちる                                                      |
+| 文面を変えたのに、改訂日か版が古いまま                                                 | lint・コミット前・CI が落ちる                                                      |
+| 文面を変えた                                                                           | 足した文と「1 文ずつ確かめる」の基準を、エージェントの文脈・lint・コミット前に出す |
+| 文面を変えていない                                                                     | コミット前とフックは何も出さない                                                   |
+
+分類と目的で書けているか、約束を足しすぎていないかは、文の意味を読まないと決まらないので落とさない。
+
+## 入れ方
+
+依存は無く、TypeScript をそのまま動かせる Node.js（22.18 以上）で動く。
+
+1. `.config/legal-wording.json` に、検査する文書を書く。項目の意味は [config.ts](config.ts)、文面を読めるのは
+   Markdown のファイルと、TypeScript の定数の中の文字列
+
+   ```json
+   {
+     "timeZone": "Asia/Tokyo",
+     "documents": [
+       {
+         "name": "プライバシーポリシー",
+         "path": "src/copy.ts",
+         "constants": ["PRIVACY_SECTIONS"],
+         "revision": {
+           "path": "src/versions.ts",
+           "pattern": "privacy: \"([^\"]+)\"",
+           "everyChange": true
+         },
+         "forbidsDurations": true
+       }
+     ]
+   }
+   ```
+
+2. lint に `node scripts/legal-wording/cli.ts` を足す。CI では base との分岐点まで履歴を取る（`fetch-depth: 0`）
+3. git の pre-commit から `node scripts/legal-wording/cli.ts --staged` を呼ぶ
+4. `.claude/hooks/project/post-edit/legal-wording.ts` と `post-bash/legal-wording.ts` に、`hook.ts` を import するだけの
+   スクリプトを置く
+
+法令やプラットフォームの求めで書く語句が規則に当たるときは、文書の `exemptions` に理由を付けて足す。

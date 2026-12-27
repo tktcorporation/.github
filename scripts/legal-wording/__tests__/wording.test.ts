@@ -1,0 +1,144 @@
+import { describe, expect, test } from 'bun:test';
+import { parseConfig, type LegalDocument } from '../config.ts';
+import {
+  addedSentences,
+  comparable,
+  findWordingProblems,
+  isRevisionStale,
+  missingConstants,
+  readProse,
+  readRevision,
+} from '../wording.ts';
+
+const markdown: LegalDocument = {
+  name: 'ポリシー',
+  path: 'policy.md',
+  revision: { path: 'versions.ts', pattern: "privacy: '([^']+)'" },
+  forbidsDurations: true,
+};
+const inCode: LegalDocument = { ...markdown, path: 'copy.ts', constants: ['POLICY', 'NOTICE'] };
+const found = (text: string, document: LegalDocument = markdown) =>
+  findWordingProblems(document, [{ line: 1, text }]).map((problem) => problem.text);
+
+describe('文面の読み取り', () => {
+  test('Markdown は frontmatter を除き、元の行番号で返す', () => {
+    const prose = readProse(markdown, '---\ntitle: `d1_table`\n---\n\n# 方針\n取得します。\n');
+    expect(prose).toEqual([
+      { line: 5, text: '# 方針' },
+      { line: 6, text: '取得します。' },
+    ]);
+  });
+
+  test('定数の中の文字列だけを、値の終わりまで読む', () => {
+    const source = [
+      'const menu = { save: "保存" };',
+      '// const POLICY = ["コメント"]',
+      'export const POLICY: readonly Section[] = [',
+      '  // "コメントの中" は読まない',
+      '  { title: "第1条", items: ["「\\"等\\"」を取得します。", \'続き\'] },',
+      '] as const satisfies readonly Section[];',
+      "const NOTICE = '請求に応じます。';",
+      'const after = "別の文言";',
+    ].join('\n');
+    expect(readProse(inCode, source)).toEqual([
+      { line: 5, text: '第1条' },
+      { line: 5, text: '「"等"」を取得します。' },
+      { line: 5, text: '続き' },
+      { line: 7, text: '請求に応じます。' },
+    ]);
+  });
+
+  test('設定した定数が無ければ、名前を返す', () => {
+    expect(missingConstants(inCode, 'const POLICY = ["a"];')).toEqual(['NOTICE']);
+    expect(readProse(inCode, 'const other = "a";')).toBeUndefined();
+  });
+});
+
+describe('実装の細部を指す語', () => {
+  test.each([
+    ['ログイン情報はトークンとして保存します。', ['トークン']],
+    ['We store it in a database.', ['database']],
+    ['`user_events` に残します。', ['`user_events`']],
+    ['/poll で作った内容', ['/poll']],
+    ['ブラウザごとに記録します。', ['ブラウザごと']],
+    ['recorded for each browser', ['each browser']],
+    ['180日間保存します。', ['180日']],
+    ['kept for 90 days', ['90 days']],
+  ])('%s', (text, expected) => {
+    expect(found(text)).toEqual(expected);
+  });
+
+  test.each([
+    '例えば、IP アドレス、Cookie 等の識別子、アクセス日時等を取得します。',
+    '[問い合わせ先](https://example.com/a_b/token)',
+    '{contact_email} と {{app_name}} へご連絡ください。',
+    '2026年12月27日に改定しました。',
+    '民法第548条の4と、個人情報保護法に従います。',
+    'キャッシュレス決済に対応します。',
+  ])('普通の文は通す: %s', (text) => {
+    expect(found(text)).toEqual([]);
+  });
+
+  test('期間の数字は、書かないと決めた文書だけで止める', () => {
+    expect(found('30日間の無料期間', { ...markdown, forbidsDurations: false })).toEqual([]);
+  });
+
+  test('理由を付けて外した語句は通し、ほかの場所の同じ語は止める', () => {
+    const document = {
+      ...markdown,
+      exemptions: [{ text: '保存先のデータベース', reason: '法令' }],
+    };
+    expect(found('保存先のデータベースは国外です。', document)).toEqual([]);
+    expect(found('データベースに保存します。', document)).toEqual(['データベース']);
+  });
+});
+
+describe('変わった文と改訂日', () => {
+  const prose = (text: string) => [{ line: 1, text }];
+
+  test('変わった文だけを全文で返し、空白の違いは数えない', () => {
+    expect(
+      addedSentences(prose('取得します。使います。'), prose('取得します。分析に使います。')),
+    ).toEqual(['分析に使います。']);
+    expect(comparable(prose('a  b'))).toBe(comparable(prose('a b')));
+  });
+
+  test('改訂日の正本から値を読む', () => {
+    expect(readRevision(markdown, "terms: '1', privacy: '2026-01-02-v1'")).toBe('2026-01-02-v1');
+    expect(readRevision(markdown, 'privacy: next')).toBeUndefined();
+  });
+
+  test('同じ日の改訂の上に重ねる変更は、版を毎回変える文書だけで止める', () => {
+    const same = { base: '2026-01-02', head: '2026-01-02', changedOn: '2026-01-02' };
+    expect(isRevisionStale(markdown, same)).toBe(false);
+    expect(isRevisionStale(markdown, { ...same, changedOn: '2026-01-03' })).toBe(true);
+    const everyChange = { ...markdown, revision: { ...markdown.revision, everyChange: true } };
+    expect(isRevisionStale(everyChange, same)).toBe(true);
+    expect(isRevisionStale(everyChange, { ...same, head: '2026-01-02-v2' })).toBe(false);
+  });
+});
+
+describe('設定', () => {
+  const config = { timeZone: 'Asia/Tokyo', documents: [markdown] };
+
+  test('正しい設定を読む', () => {
+    expect(parseConfig(JSON.stringify(config))).toEqual(config);
+  });
+
+  test.each([
+    ['知らない項目', { ...config, documents: [{ ...markdown, constant: ['A'] }] }, 'constant'],
+    ['文書が無い', { ...config, documents: [] }, 'documents'],
+    [
+      '理由の無い除外',
+      { ...config, documents: [{ ...markdown, exemptions: [{ text: 'a' }] }] },
+      'reason',
+    ],
+    [
+      '括弧の無い正規表現',
+      { ...config, documents: [{ ...markdown, revision: { path: 'a', pattern: 'x' } }] },
+      'pattern',
+    ],
+  ])('%sなら失敗する', (_, value, at) => {
+    expect(() => parseConfig(JSON.stringify(value))).toThrow(at);
+  });
+});
