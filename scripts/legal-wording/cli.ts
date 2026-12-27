@@ -2,7 +2,7 @@
  * 公開する法的文書の書き方の検査。対象は `.config/legal-wording.json`、判定は `wording.ts`。
  *
  *   node scripts/legal-wording/cli.ts           指摘があれば落とす（lint と CI 用）
- *   node scripts/legal-wording/cli.ts --staged  これからコミットする中身を検査する。そのコミットで文面が変わらなければ何も出さない（pre-commit 用）
+ *   node scripts/legal-wording/cli.ts --staged  これからコミットする中身を検査する。合否は、コミットした後の CI と同じ。案内は、そのコミットで文を書いたときだけ出す（pre-commit 用）
  *   node scripts/legal-wording/cli.ts --guide   落とさず、案内だけを出す（エージェントのフック用。`hook.ts` が呼ぶ）
  *
  * base は、PR の base（CI では GITHUB_BASE_REF、手元では origin の default branch）と HEAD の分岐点。積み重ねた PR を
@@ -13,8 +13,9 @@
  * リポジトリのフックを読み込まないセッションにも届かせるため。
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { CONFIG_PATH, parseConfig, type LegalDocument } from './config.ts';
 import {
   addedSentences,
@@ -37,40 +38,79 @@ const root = process.cwd();
 const staged = process.argv.includes('--staged');
 const guideOnly = process.argv.includes('--guide');
 
-let timeZone = 'UTC';
+/** git に渡す環境変数。候補のコミットを読めるよう、`candidate` が足す */
+const env: NodeJS.ProcessEnv = { ...process.env, TZ: 'UTC' };
 function git(...args: string[]): string | undefined {
-  const result = spawnSync('git', args, {
-    cwd: root,
-    encoding: 'utf8',
-    env: { ...process.env, TZ: timeZone },
-    maxBuffer: 64 * 1024 * 1024,
-  });
+  const options = { cwd: root, encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 } as const;
+  const result = spawnSync('git', args, options);
   return result.status === 0 ? result.stdout : undefined;
 }
+function must(...args: string[]): string {
+  const out = git(...args);
+  if (out === undefined) throw new Error(`git ${args.join(' ')} に失敗しました`);
+  return out.trim();
+}
+
+/**
+ * 検査する中身を、これから作られるコミットの形にして返す。以降の判定はこのコミットだけを見るので、コミット前・
+ * 手元の lint・CI で、マージの途中でも答えがずれない。リポジトリには何も残さない（object も index も一時の
+ * ディレクトリに書く）。`--staged` なら index の中身、そうでなければ HEAD に作業ツリーの対象ファイルを重ねたもの。
+ */
+function candidate(): string {
+  const parents = ['HEAD', 'MERGE_HEAD'].filter((ref) => git('rev-parse', '-q', '--verify', ref));
+  const objects = resolve(root, must('rev-parse', '--git-path', 'objects'));
+  const index = resolve(root, must('rev-parse', '--git-path', 'index'));
+  const work = mkdtempSync(join(tmpdir(), 'legal-wording-'));
+  process.on('exit', () => rmSync(work, { recursive: true, force: true }));
+  const inherited = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  Object.assign(env, {
+    GIT_INDEX_FILE: join(work, 'index'),
+    GIT_OBJECT_DIRECTORY: work,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: inherited ? `${objects}:${inherited}` : objects,
+    GIT_AUTHOR_NAME: 'legal-wording',
+    GIT_AUTHOR_EMAIL: 'legal-wording@localhost',
+    GIT_COMMITTER_NAME: 'legal-wording',
+    GIT_COMMITTER_EMAIL: 'legal-wording@localhost',
+  });
+  if (staged) {
+    if (existsSync(index)) copyFileSync(index, join(work, 'index'));
+  } else {
+    must('read-tree', parents[0] ?? '--empty');
+    const { documents } = parseConfig(readFileSync(join(root, CONFIG_PATH), 'utf8'));
+    const paths = documents.flatMap(({ path, revision }) => [path, revision.path]);
+    must('add', '--force', '--', CONFIG_PATH, ...new Set(paths));
+  }
+  const from = parents.flatMap((ref) => ['-p', ref]);
+  return must('commit-tree', must('write-tree'), ...from, '-m', 'candidate');
+}
+const target = candidate();
+
+const shown = new Map<string, string | undefined>();
+/** コミットにあるファイルの中身。文書ごとに同じファイルを何度も読むので、使い回す */
+function show(ref: string, path: string): string | undefined {
+  const at = `${ref}:${path}`;
+  if (!shown.has(at)) shown.set(at, git('show', at));
+  return shown.get(at);
+}
+
 /** 検査する中身 */
 function read(path: string): string {
-  if (!staged) return readFileSync(join(root, path), 'utf8');
-  const text = git('show', `:${path}`);
-  if (text === undefined) throw new Error(`${path} がコミットする中身にありません`);
+  const text = show(target, path);
+  if (text === undefined) throw new Error(`${path} が検査する中身にありません`);
   return text;
 }
 const config = parseConfig(read(CONFIG_PATH));
-timeZone = config.timeZone;
+env.TZ = config.timeZone;
 
 /** 過去の版の文面と改訂日。文面を別の場所へ移した変更でも比べられるよう、その版の設定で読む */
 function versionAt(ref: string, document: LegalDocument) {
-  const past = git('show', `${ref}:${CONFIG_PATH}`);
+  const past = show(ref, CONFIG_PATH);
   const then = past === undefined ? undefined : parseConfig(past).documents;
   const read = then?.find(({ name }) => name === document.name) ?? document;
-  const { prose } = readProse(read, git('show', `${ref}:${read.path}`) ?? '');
-  const revision = readRevision(read, git('show', `${ref}:${read.revision.path}`) ?? '');
+  const { prose } = readProse(read, show(ref, read.path) ?? '');
+  const revision = readRevision(read, show(ref, read.revision.path) ?? '');
   return prose.length === 0 ? undefined : { prose, revision };
 }
-
-/** 検査する中身の親になるコミット。マージの途中なら相手も含め、コミット前の判定をマージした後の判定と揃える */
-const parents = ['HEAD', 'MERGE_HEAD'].filter(
-  (ref) => git('rev-parse', '--quiet', '--verify', ref) !== undefined,
-);
 
 /** 分岐点。CI で辿れないときは、改訂日の検査が黙って消えないように止める */
 function mergeBase(): string | undefined {
@@ -80,32 +120,26 @@ function mergeBase(): string | undefined {
     ? [`origin/${required}`]
     : [origin, 'origin/main', 'origin/master', 'main', 'master'];
   const found = candidates
-    .map((ref) => (ref ? git('merge-base', ref, ...parents)?.trim() : undefined))
+    .map((ref) => (ref ? git('merge-base', ref, target)?.trim() : undefined))
     .find(Boolean);
   if (!found && required)
     throw new Error(`${required} との分岐点が見つかりません。base の履歴を取得してください`);
   return found;
 }
 
-const DAY = '--date=format-local:%Y-%m-%d';
 /**
- * 今の文面になった日。どの親とも違えば今日、同じなら、文面が今のものに変わった最後のコミットの日。
- * 画面のほかの文言と同じファイルに文面を持つことがあるので、ファイルではなく文面が変わったコミットを探す。
+ * 今の文面になった日。画面のほかの文言と同じファイルに文面を持つことがあるので、ファイルではなく文面が変わった
+ * コミットを探す。競合の解消や、読む定数を並べた設定の変更で変わることもあるので、どちらも含める。
  */
-function changedOn(document: LegalDocument, head: string, base: string): string {
+function changedOn(document: LegalDocument, head: string, base: string): string | undefined {
   const matches = (ref: string) => comparable(versionAt(ref, document)?.prose ?? []) === head;
-  const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone }).format();
-  if (!parents.some(matches)) return today();
-  const range = [`^${base}`, ...parents];
-  const format = '--format=%ad %H %P';
-  // 競合の解消で文面が変わることもあるので、マージも含める
-  const commits = git('log', '--full-history', DAY, format, ...range, '--', document.path);
-  const changed = commits
+  const format = ['--date=format-local:%Y-%m-%d', '--format=%ad %H %P'];
+  const range = `${base}..${target}`;
+  return git('log', '--full-history', ...format, range, '--', document.path, CONFIG_PATH)
     ?.split('\n')
     .filter(Boolean)
     .map((line) => line.split(' '))
-    .find(([, sha, ...from]) => matches(`${sha}`) && !from.some(matches));
-  return changed?.[0] ?? today();
+    .find(([, sha, ...from]) => matches(`${sha}`) && !from.some(matches))?.[0];
 }
 
 /** スキルの節の本文。見出しが無ければ、スキルを読むよう案内する */
@@ -125,7 +159,9 @@ const problems: string[] = [];
 const added: string[] = [];
 /** 比べる文面が base に無かった文書 */
 const uncompared: string[] = [];
-let changedByCommit = false;
+/** 文面が、候補のコミットのどの親とも違うか */
+let writtenByCommit = false;
+const parents = git('rev-parse', `${target}^@`)?.split('\n').filter(Boolean) ?? [];
 
 for (const document of config.documents) {
   const { prose: head, unread } = readProse(document, read(document.path));
@@ -135,7 +171,7 @@ for (const document of config.documents) {
     );
   const unchanged = (ref: string) =>
     comparable(versionAt(ref, document)?.prose ?? []) === comparable(head);
-  if (staged && !parents.every(unchanged)) changedByCommit = true;
+  if (!parents.some(unchanged)) writtenByCommit = true;
   for (const { line, rule, text } of findWordingProblems(document, head))
     problems.push(
       `${document.path}:${line} ${document.name}の「${text}」は${rule}です。分類と目的で書き、細部はヘルプや画面の説明に移してください`,
@@ -164,7 +200,7 @@ for (const document of config.documents) {
   added.push(
     ...addedSentences(before.prose, head).map((sentence) => `${document.name}: ${sentence}`),
   );
-  const day = changedOn(document, comparable(head), base);
+  const day = changedOn(document, comparable(head), base) ?? '';
   if (
     before.revision !== undefined &&
     isRevisionStale(document, { base: before.revision, head: current, changedOn: day })
@@ -192,17 +228,18 @@ const addedText =
 if (guideOnly) {
   const guide = [problemText, addedText].filter(Boolean).join('\n\n');
   if (guide) console.log(guide);
-} else if (!staged || changedByCommit) {
-  if (addedText && !process.env.CI) console.log(`${addedText}\n`);
+} else {
+  const quiet = staged && !writtenByCommit;
+  if (addedText && !quiet && !process.env.CI) console.log(`${addedText}\n`);
   if (problemText) {
     console.error(`❌ ${problemText}`);
     process.exitCode = 1;
-  } else if (uncompared.length > 0) {
+  } else if (!quiet && uncompared.length > 0) {
     console.log('✅ 法的文書に実装の細部はありません');
     console.warn(
       `⚠ 比べる元の文面が無いので、改訂日と足した文は確かめていません（${uncompared.join('・')}）`,
     );
-  } else {
+  } else if (!quiet) {
     console.log('✅ 法的文書に実装の細部は無く、改訂日も文面に合っています');
   }
 }

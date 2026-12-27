@@ -1,6 +1,14 @@
 /** 検査 CLI とフックを、文面を TypeScript の定数に持つ小さなリポジトリで通しで動かす。 */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -292,6 +300,54 @@ describe('コミット前', () => {
       commit('merge', '2026-01-06T03:00:00Z');
       expect(check().err).toContain('文面を 2026-01-06 に変えました');
     });
+  });
+
+  test('版だけを前の値へ戻すコミットも止める', () => {
+    copy(PLAIN);
+    version(`${TODAY}-v1`);
+    commit('policy');
+    version('2026-01-01-v1');
+    git('add', '-A');
+    expect(check('--staged').err).toContain('2026-01-01-v1 です');
+  });
+
+  test('文面を変えた作業に、関係の無い変更を取り込むだけなら何も出さない', () => {
+    git('checkout', '-q', '-B', 'topic');
+    copy(PLAIN);
+    version(`${TODAY}-v1`);
+    commit('policy');
+    git('checkout', '-q', 'main');
+    write('other.txt', '関係の無い変更');
+    commit('main');
+    git('checkout', '-q', 'topic');
+    run(['git', 'merge', '--no-commit', 'main']);
+    expect(check('--staged')).toEqual({ code: 0, out: '', err: '' });
+  });
+
+  test('一部のファイルだけのコミットでは、そのコミットに入る中身だけを見る', () => {
+    write('hooks/pre-commit', '#!/bin/sh\nexec node scripts/legal-wording/cli.ts --staged\n');
+    chmodSync(join(root, 'hooks/pre-commit'), 0o755);
+    git('config', 'core.hooksPath', 'hooks');
+    write('other.txt', '1');
+    copy(DETAILED);
+    git('add', '-A');
+    expect(run(['git', 'commit', '-qm', 'other', 'other.txt']).code).toBe(0);
+    expect(run(['git', 'commit', '-qm', 'copy', 'copy.ts']).err).toContain('「ブラウザごと」');
+  });
+
+  test('検査しても、index・object・作業ツリーを変えない', () => {
+    copy(PLAIN);
+    write('new.txt', '未追跡');
+    git('add', 'copy.ts');
+    const state = () => [
+      readFileSync(join(root, '.git/index')).toString('hex'),
+      run(['git', 'count-objects', '-v']).out,
+      run(['git', '--no-optional-locks', 'status', '--porcelain']).out,
+    ];
+    const before = state();
+    check('--staged');
+    check();
+    expect(state()).toEqual(before);
   });
 
   test('文面を変えないコミットでは何も出さない', () => {
