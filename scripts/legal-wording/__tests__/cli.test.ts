@@ -207,6 +207,19 @@ describe('lint と CI', () => {
     expect(err).toContain('確かめていません（ポリシー）');
   });
 
+  test('比べる元の改訂日が無ければ、確かめていないことを伝える', () => {
+    configure({ more: 'terms.md' });
+    write('terms.md', '規約です。\n');
+    git('rm', '-q', '--cached', 'versions.ts');
+    git('commit', '-qm', '改訂日の無い base');
+    git('branch', '-qf', 'main');
+    copy(PLAIN);
+    const { code, out, err } = check();
+    expect(code).toBe(0);
+    expect(out).toContain(PLAIN);
+    expect(err).toContain('確かめていません（ポリシー・規約）');
+  });
+
   test('改訂日の正本から値を読めなければ落とす', () => {
     write('versions.ts', 'export const V = {};\n');
     expect(check().err).toContain('改訂日か版');

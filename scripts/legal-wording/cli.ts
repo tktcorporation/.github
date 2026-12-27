@@ -156,7 +156,7 @@ const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join
 const base = mergeBase();
 const problems: string[] = [];
 const added: string[] = [];
-/** 比べる文面が base に無いか、読めなかった文書 */
+/** base の文面か改訂日が無いか読めず、改訂日を確かめられない文書 */
 const uncompared: string[] = [];
 /** 文面が、候補のコミットのどの親とも違うか */
 let writtenByCommit = false;
@@ -196,22 +196,22 @@ for (const document of config.documents) {
   }
 
   const before = base === undefined ? undefined : versionAt(base, document);
-  if (before === undefined) uncompared.push(document.name);
+  if (before?.revision === undefined) uncompared.push(document.name);
   if (base === undefined) continue;
   // 新しい文書と、base の文面を読めない文書では、すべての文が足した文になる
   const past = before?.prose ?? [];
   const changed = comparable(past) !== comparable(head);
   if (changed)
     added.push(...addedSentences(past, head).map((sentence) => `${document.name}: ${sentence}`));
-  if (before === undefined) continue;
-  if (before.revision !== undefined && isRevisionReverted(before.revision, current)) {
+  if (before?.revision === undefined) continue;
+  if (isRevisionReverted(before.revision, current)) {
     problems.push(
       `${document.name}の改訂日か版（${path}）が、${before.revision} から ${current} に戻っています。${before.revision} 以降の値にしてください`,
     );
     continue;
   }
   if (!changed) continue;
-  const revision = { base: before.revision ?? '', head: current };
+  const revision = { base: before.revision, head: current };
   if (isRevisionStale(document, revision, (day) => writtenBy(day, document, base)))
     problems.push(
       `${document.name}の文面を変えましたが、${path} の改訂日か版は ${current} です。文面を変えた日の日付にし、同じ日に既に改訂があれば後ろの番号（-v2 など）を上げてください`,
@@ -245,7 +245,7 @@ if (guideOnly) {
   } else if (!quiet && uncompared.length > 0) {
     console.log('✅ 法的文書に実装の細部はありません');
     console.warn(
-      `⚠ 比べる元の文面が無いか読めないので、${base === undefined ? '改訂日と足した文' : '改訂日'}は確かめていません（${uncompared.join('・')}）`,
+      `⚠ 比べる元の文面か改訂日が無いか読めないので、${base === undefined ? '改訂日と足した文' : '改訂日'}は確かめていません（${uncompared.join('・')}）`,
     );
   } else if (!quiet) {
     console.log('✅ 法的文書に実装の細部は無く、改訂日も文面に合っています');
