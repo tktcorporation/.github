@@ -627,7 +627,9 @@ describe('積み重ねた PR の stack への登録', () => {
         code: EXIT_CODE.created,
         stdout: NEW_PR,
       });
-      expect(result.stderr).toContain('stack に登録できませんでした');
+      expect(result.stderr).toContain(
+        '1 回のマージで main に入る stack になったことを確かめられませんでした',
+      );
       expect(result.stderr).toContain('HTTP 422');
     },
     CASE_TIMEOUT_MS,
