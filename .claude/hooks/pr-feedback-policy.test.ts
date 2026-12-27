@@ -106,7 +106,9 @@ test('codex が使えない環境の fallback のラウンドでも、指摘後�
   const other = { count: 1, sha: 'a', reviewer: 'other' as const, accepted: false };
   const fallback = { count: 0, sha: 'a', reviewer: 'fallback' as const, accepted: false };
   expect(judgeExternalPush(history, [other, fallback], 'a')).toBe('allow');
-  expect(judgeExternalPush(history, [fallback, other], 'a')).toBe('review_locally');
+  expect(judgeExternalPush(history, [fallback, { ...other, count: 0 }], 'a')).toBe(
+    'review_locally',
+  );
 });
 
 test('push の判定は、指摘後のラウンドのうちレビュー範囲に入るものだけを数える', () => {

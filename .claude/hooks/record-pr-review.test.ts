@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeGitHubCheckout, neutralEnv } from './fake-github-checkout.ts';
 import type { FakeGitHubCheckout } from './fake-github-checkout.ts';
-import { readRounds } from './review-count.ts';
+import { externalReviewFile, readRounds } from './review-count.ts';
 import { readReviewEvidence } from './review-evidence.ts';
 
 const script = join(import.meta.dir, 'record-pr-review.ts');
@@ -104,5 +104,37 @@ describe('record-pr-review.ts の fallback', () => {
     expect(await readReviewEvidence({ cwd: repo.cwd })).toMatchObject({
       reviewer: 'self-declared fallback reviewer (codex unavailable)',
     });
+  });
+});
+
+describe('record-pr-review.ts の通常レビュー', () => {
+  test('未対応の外部指摘が無ければ、通常レビューの 0 件のラウンドで収束する', async () => {
+    const repo = await fakeGitHubCheckout(root);
+    expect(record(repo, withCodex, '1').code).toBe(0);
+    const result = record(repo, withCodex, '0');
+    expect(result.stdout).toContain('証跡を記録');
+    expect(result.stdout).not.toContain('外部指摘への対応としては未収束');
+  });
+
+  test('未対応の外部指摘が残っていれば、最後のラウンドのレビュアーが足りないことを伝える', async () => {
+    const repo = await fakeGitHubCheckout(root);
+    expect(record(repo, withCodex, '1').code).toBe(0);
+    const history = (reviewedCommentCount: number) =>
+      JSON.stringify({
+        pr: 42,
+        heads: ['a'],
+        seenComments: ['comment:1'],
+        consultation: { kind: 'none' },
+        roundsAtLastFeedback: 0,
+        reviewedCommentCount,
+      });
+    const historyFile = await externalReviewFile({ cwd: repo.cwd });
+    await writeFile(historyFile, history(0));
+    expect(record(repo, withCodex, '0').stdout).toContain('外部指摘への対応としては未収束');
+    expect(record(repo, withCodex, '0', 'codex').stdout).not.toContain(
+      '外部指摘への対応としては未収束',
+    );
+    await writeFile(historyFile, history(1));
+    expect(record(repo, withCodex, '0').stdout).not.toContain('外部指摘への対応としては未収束');
   });
 });

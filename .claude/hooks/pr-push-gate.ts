@@ -97,7 +97,7 @@ export async function evaluatePushGate(
     return {
       kind: 'block',
       basis: 'review_locally',
-      message: `外部レビュー指摘の観測後に 2 ラウンドのセルフレビューが現在の HEAD で収束していません。.claude/skills/pr-review-loop/SKILL.md の手順で差分全体をレビューし、${hookCommand('record-pr-review.ts')} で記録してから push してください。`,
+      message: `外部レビュー指摘の観測後に 2 ラウンドのセルフレビューが現在の HEAD で収束していません（最後のラウンドは codex review、codex が使えない環境では fallback のレビューで行います）。.claude/skills/pr-review-loop/SKILL.md の手順で差分全体をレビューし、${hookCommand('record-pr-review.ts')} で記録してから push してください。`,
     };
   }
   if (!options.dryRun && history.reviewedCommentCount < history.seenComments.length) {

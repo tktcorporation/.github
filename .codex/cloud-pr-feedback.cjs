@@ -219,7 +219,12 @@ module.exports = async function cloudPrFeedback(tools, options) {
   if (cleanupErrors.length > 0) {
     const detail = cleanupErrors.map((error) => error.message).join('; ');
     if (gateError !== undefined) {
-      const primary = gateError instanceof Error ? gateError.message : String(gateError);
+      const primary =
+        gateError instanceof Error
+          ? gateError.message
+          : typeof gateError === 'string'
+            ? gateError
+            : Object.prototype.toString.call(gateError);
       throw new AggregateError(
         [gateError, ...cleanupErrors],
         `${primary}; private connector evidence cleanup also failed: ${detail}`,

@@ -16,6 +16,8 @@ export interface Round {
   /** このラウンドがレビューした HEAD の SHA。収束後に別のコミットが乗ったら無効にする。 */
   sha: string;
   reviewer: Reviewer;
+  /** 未対応の外部指摘が無いときに記録したラウンド。通常レビューでも振り返りの窓を閉じられる。 */
+  beforeExternalFeedback?: true;
   /**
    * 途中収束（直しても指摘の根本原因が変わらない）で、ユーザーが残る指摘を受け入れた
    * ラウンド。件数が 0 でなくても収束の対象になる。
@@ -24,7 +26,7 @@ export interface Round {
 }
 
 /** ラウンドの記録に付けられるフラグ。記録形式と CLI の引数は、どちらもこの配列から導く。 */
-export const ROUND_FLAGS = ['codex', 'fallback', 'accepted'] as const;
+export const ROUND_FLAGS = ['codex', 'fallback', 'accepted', 'before-feedback'] as const;
 export type RoundFlag = (typeof ROUND_FLAGS)[number];
 export const isRoundFlag = (value: string): value is RoundFlag =>
   ROUND_FLAGS.some((flag) => flag === value);
@@ -33,12 +35,14 @@ export const roundFromFlags = (count: number, sha: string, flags: readonly Round
   sha,
   reviewer: flags.includes('codex') ? 'codex' : flags.includes('fallback') ? 'fallback' : 'other',
   accepted: flags.includes('accepted'),
+  ...(flags.includes('before-feedback') ? { beforeExternalFeedback: true } : {}),
 });
 /** 各フラグが立つ条件。フラグを足すと、ここに対応を書かない限り型エラーになる。 */
 const FLAG_IS_SET: Record<RoundFlag, (round: Round) => boolean> = {
   codex: (round) => round.reviewer === 'codex',
   fallback: (round) => round.reviewer === 'fallback',
   accepted: (round) => round.accepted,
+  'before-feedback': (round) => round.beforeExternalFeedback === true,
 };
 const flagsOf = (round: Round): RoundFlag[] =>
   ROUND_FLAGS.filter((flag) => FLAG_IS_SET[flag](round));
@@ -53,7 +57,7 @@ export const reviewerLabel = (reviewer: Reviewer): string => REVIEWER_LABELS[rev
 
 /**
  * ラウンドの記録に渡されたフラグの矛盾。codex と fallback は同時に立たない。fallback は codex が
- * 使えない環境に限る: codex が使えるのに別のレビュアーで最後のラウンドを閉じさせない。
+ * 使えない環境に限る: codex が使えるのに、外部指摘への対応を別のレビュアーで閉じさせない。
  * codex が使えるかは記録する側（record-pr-review.ts）が調べて渡す。
  *
  * 逆向き（codex が使えないと判定した環境での codex の記録）は拒否しない。codex は PATH の外
@@ -67,7 +71,7 @@ export function roundFlagError(
     return 'codex と fallback は同時に渡せません。実際にレビューしたほうだけを渡してください。';
   }
   if (flags.includes('fallback') && codexAvailable) {
-    return 'この環境では codex が使えます。最後のラウンドは codex review で行い、codex を渡して記録してください。';
+    return 'この環境では codex が使えます。codex review でレビューしたなら codex を渡し、通常のサブエージェントのレビューならフラグを付けずに記録してください（既存 PR の外部指摘への対応は、最後のラウンドを codex review で行います）。';
   }
   return null;
 }
@@ -154,13 +158,8 @@ export const formatEntries = (entries: Entry[]): string =>
 // ---- 収束 -----------------------------------------------------------------
 
 /**
- * 収束の判定: 2 ラウンド以上あり、最後のラウンドが codex review（codex が使えない環境では
- * fallback のレビュー）で現在の HEAD をレビューしたものであり、かつ「指摘 0 件」または
- * 「ユーザーが残る指摘を受け入れた(accepted)」（`.claude/rules/pr-self-review.md` の必須条件）。
- *
- * 「いずれかのラウンドが codex」ではなく「最後のラウンドが codex」を要求する: 前者だと
- * 古いコミットに対する codex の指摘ありラウンドの後、別コミットへ進んだ状態を通常の
- * ラウンドだけで収束させられてしまい、最後のレビュアーが最終形を見ないまま通ってしまう。
+ * PR 作成には 2 ラウンド以上が必要。最後のレビューは現在の HEAD に対して実施する。
+ * 外部レビューへの対応では、最後のラウンドが codex か fallback であることも要求する。
  *
  * accepted を認めるのは、途中収束（直しても指摘の根本原因が変わらない）をユーザーが受け入れた
  * 場合に、実際には指摘が残っているのに 0 件と偽って記録させないため。
@@ -172,12 +171,16 @@ export type Convergence =
   | { kind: 'not_final_reviewer' }
   | { kind: 'findings_left' }
   | { kind: 'stale_sha' };
-export function judgeConvergence(rounds: Round[], currentSha: string): Convergence {
+export function judgeConvergence(
+  rounds: Round[],
+  currentSha: string,
+  { requireCodexOrFallback = false }: { requireCodexOrFallback?: boolean } = {},
+): Convergence {
   const last = rounds.at(-1);
   if (last === undefined || rounds.length < MIN_ROUNDS) {
     return { kind: 'too_few', missing: MIN_ROUNDS - rounds.length };
   }
-  if (last.reviewer === 'other') return { kind: 'not_final_reviewer' };
+  if (requireCodexOrFallback && last.reviewer === 'other') return { kind: 'not_final_reviewer' };
   if (last.count !== 0 && !last.accepted) return { kind: 'findings_left' };
   if (last.sha !== currentSha) return { kind: 'stale_sha' };
   return { kind: 'converged' };
@@ -201,7 +204,7 @@ export function convergenceReason(
     case 'findings_left':
       return '最後のラウンドに指摘が残っています（ユーザーが受け入れた場合は accepted を付けて記録する）';
     case 'stale_sha':
-      return '収束後に別のコミットが乗っています。現在の HEAD で codex review（codex が使えない環境では fallback のレビュー）が必要です';
+      return '収束後に別のコミットが乗っています。現在の HEAD で最終レビューが必要です';
     default:
       return assertNever(convergence);
   }
@@ -255,7 +258,7 @@ function lastCheckpointIndex(entries: Entry[]): number {
 }
 
 /**
- * 収束したラウンド（PR 作成ゲートの証跡を書いた時点）の直後の位置。無ければ 0。
+ * 未対応の外部指摘が無ければ、通常レビューでも振り返りの窓を区切る。残っていれば codex か fallback が必要。
  * ラウンドは記録した時点の HEAD をレビューするので、そこまでのラウンドで収束を判定する。
  */
 function afterLastConvergence(entries: Entry[]): number {
@@ -264,15 +267,19 @@ function afterLastConvergence(entries: Entry[]): number {
   entries.forEach((entry, index) => {
     if (entry.kind !== 'round') return;
     rounds.push(entry.round);
-    if (isConverged(rounds, entry.round.sha)) boundary = index + 1;
+    if (
+      judgeConvergence(rounds, entry.round.sha, {
+        requireCodexOrFallback: !entry.round.beforeExternalFeedback,
+      }).kind === 'converged'
+    ) {
+      boundary = index + 1;
+    }
   });
   return boundary;
 }
 
 /**
- * 振り返りの窓とラウンドの総数は、直近の収束より後の記録だけで数える。収束で PR 作成前の
- * レビューは区切りがつき、PR 作成後の外部指摘への対応は新しいレビューとして始まる。収束前の
- * ラウンドまで数えると、PR 作成後の最初の修正ラウンドから振り返りや長期化の判定に掛かる。
+ * 振り返りの窓とラウンドの総数は、直近の収束より後の記録だけで数える。
  * 記録ファイルは書き換えないので、外部指摘の履歴が保存した位置（pr-feedback-policy.ts）はずれない。
  */
 export function checkpointState(allEntries: Entry[]): CheckpointState {

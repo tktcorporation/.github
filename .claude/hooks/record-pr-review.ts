@@ -5,7 +5,14 @@ import { hookCommand, originRepository, workingTree } from './hook-utils.ts';
 import { formatIsoUtc, nowMs } from './iso-time.ts';
 import { appendAttestation, branchName, readAttestations, roundSummary } from './pr-review-gate.ts';
 import { createReviewEvidence, parseRoundArgs, writeReviewEvidence } from './review-evidence.ts';
-import { appendEntry, readEntries, readRecordedEntries, reviewTargetSha } from './review-count.ts';
+import {
+  appendEntry,
+  externalReviewFile,
+  readEntries,
+  readRecordedEntries,
+  reviewTargetSha,
+} from './review-count.ts';
+import { hasUnreviewedFeedback } from './pr-feedback-history.ts';
 import { deliberationErrorText, takeDeliberationArg } from './deliberation.ts';
 import {
   ASKED,
@@ -150,7 +157,12 @@ try {
 }
 const { flags: flagArgs, baseRef, evidencePath } = parsedArgs;
 
-if (countArg === undefined || !/^\d+$/.test(countArg) || !flagArgs.every(isRoundFlag)) {
+if (
+  countArg === undefined ||
+  !/^\d+$/.test(countArg) ||
+  !flagArgs.every(isRoundFlag) ||
+  flagArgs.includes('before-feedback')
+) {
   console.error(usage);
   process.exit(1);
 }
@@ -204,7 +216,15 @@ if (status.exitCode === 0 && status.text().trim()) {
   );
   process.exit(1);
 }
-const round = roundFromFlags(Number(countArg), await reviewTargetSha(), flagArgs);
+const ordinaryReview = !flagArgs.includes('codex') && !flagArgs.includes('fallback');
+const externalReview = Bun.file(await externalReviewFile());
+const feedbackPending =
+  (await externalReview.exists()) && hasUnreviewedFeedback(await externalReview.text());
+const withoutPendingFeedback = ordinaryReview && !feedbackPending;
+const round = roundFromFlags(Number(countArg), await reviewTargetSha(), [
+  ...flagArgs,
+  ...(withoutPendingFeedback ? (['before-feedback'] as const) : []),
+]);
 const verdict = judgeRound(await readEntries(), round);
 if (verdict.kind === 'blocked') {
   const rerun = `${command} ${[countArg, ...flagArgs].join(' ')}`;
@@ -247,7 +267,7 @@ const converged = verdict.convergence.kind === 'converged';
 // 取り消したコミットは、そのコミットで収束を記録し直すまでゲートを通らない。
 // 祖先かどうかを確かめられない（オブジェクトが無い等）ときは、取り消して警告する。
 // ラウンドの記録より先に書くので、台帳への書き込みが失敗すればラウンドも記録されず、再実行で取り消し直せる。
-// 指摘 0 件のラウンドは、収束の条件（最後が codex か fallback）を満たさなくても指摘を示さないので取り消さない。
+// 指摘 0 件のラウンドは、収束の条件を満たさなくても指摘を示さないので取り消さない。
 const tree = await workingTree();
 const [origin, branch] = await Promise.all([originRepository(tree), branchName(tree)]);
 const repo = origin ? `${origin.owner}/${origin.repo}`.toLowerCase() : null;
@@ -296,7 +316,10 @@ await appendEntry(entry);
 if (evidence) await writeReviewEvidence(evidence);
 const state =
   verdict.convergence.kind === 'converged'
-    ? 'PR 作成前レビューは収束。既存 PR の外部指摘後は、指摘の観測以降に 2 ラウンドのレビューが必要'
+    ? 'PR 作成前レビューは収束。' +
+      (feedbackPending && ordinaryReview
+        ? 'ただし外部指摘への対応としては未収束（最後のラウンドは codex review、codex が使えない環境では fallback のレビューで行う）'
+        : '既存 PR の外部指摘後は、指摘の観測以降に 2 ラウンドのレビュー（最後は codex review か fallback）が必要')
     : `未収束（${convergenceReason(verdict.convergence)}）`;
 const flagText = flagArgs.map((flag) => `、${flag}`).join('');
 console.log(`ラウンド ${rounds.length} を記録（指摘 ${countArg} 件${flagText}）。${state}。`);

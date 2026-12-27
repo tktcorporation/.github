@@ -70,8 +70,14 @@ describe('checkpointState', () => {
     expect(checkpointState(entries)).toEqual({ status: 'clear', counts: [9, 8], totalRounds: 8 });
   });
 
-  test('最後のラウンドが 0 件か accepted なら停滞ではない', () => {
-    // codex 以外のラウンドなので収束はせず、窓は区切られない。
+  test('外部指摘の観測前に通常レビューで収束したら振り返りの窓を閉じる', () => {
+    const finalRound = roundOf(0, { reviewer: 'other', beforeExternalFeedback: true });
+    const entries = [...rounds(5, 3, 3), { kind: 'round', round: finalRound } as const];
+    expect(checkpointState(entries)).toEqual({ status: 'clear', counts: [], totalRounds: 0 });
+    expect(judgeRound(entries, roundOf(1, { reviewer: 'other' })).kind).toBe('record');
+  });
+
+  test('通常レビューでは外部指摘にも使う振り返りの窓を閉じない', () => {
     expect(checkpointState([round(3), round(1), other(0)])).toMatchObject({ reason: null });
     expect(checkpointState([round(2), round(2), other(2, true)])).toMatchObject({ reason: null });
   });
@@ -131,9 +137,12 @@ describe('judgeConvergence', () => {
     expect(judgeConvergence(codexRounds(3, 0), head)).toEqual({ kind: 'stale_sha' });
   });
 
-  test('最後のラウンドが codex でも fallback でもなければ収束しない', () => {
+  test('PR 作成用のラウンドは通常レビューが最後でも収束する', () => {
     const rounds = [roundOf(3), roundOf(0, { reviewer: 'other' })];
-    expect(judgeConvergence(rounds, sha)).toEqual({ kind: 'not_final_reviewer' });
+    expect(judgeConvergence(rounds, sha)).toEqual({ kind: 'converged' });
+    expect(judgeConvergence(rounds, sha, { requireCodexOrFallback: true })).toEqual({
+      kind: 'not_final_reviewer',
+    });
   });
 
   test('最後のラウンドが fallback で現在の HEAD に対して 0 件なら収束する', () => {

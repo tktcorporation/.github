@@ -129,7 +129,7 @@ describe('check-cloud-pr.ts の base の判定', () => {
       if (result.exitCode !== 0) throw new Error(result.stderr.toString());
     };
     record('1');
-    record('0', 'codex', '--base', 'origin/main', '--evidence', report);
+    record('0', '--base', 'origin/main', '--evidence', report);
     gitIn(repo.cwd, 'push', '-q', repo.bare, 'feature');
     return { ...repo, sha: gitIn(repo.cwd, 'rev-parse', 'HEAD'), stackSha };
   }

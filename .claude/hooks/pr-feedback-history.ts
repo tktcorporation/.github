@@ -92,3 +92,24 @@ export function parseExternalReviewHistory(text: string, pr: number): ParsedHist
     },
   };
 }
+
+/**
+ * 対応の収束していない外部指摘が履歴に残っているか。PR 番号を知らない呼び出し元（ラウンドの記録）が使う。
+ * 読めない履歴は、指摘が残っているものとして扱う（収束の条件を緩めない側に倒す）。
+ */
+export function hasUnreviewedFeedback(text: string): boolean {
+  if (text.trim() === '') return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return true;
+  }
+  if (typeof value !== 'object' || value === null || !('pr' in value)) return true;
+  if (typeof value.pr !== 'number') return true;
+  const parsed = parseExternalReviewHistory(text, value.pr);
+  return (
+    parsed.kind === 'invalid' ||
+    parsed.history.reviewedCommentCount < parsed.history.seenComments.length
+  );
+}

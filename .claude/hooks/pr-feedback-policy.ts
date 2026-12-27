@@ -138,7 +138,9 @@ export function judgeExternalPush(
     reviewable === null
       ? sinceFeedback
       : sinceFeedback.filter((round) => reviewable.has(round.sha));
-  if (judgeConvergence(counted, currentSha).kind !== 'converged') {
+  if (
+    judgeConvergence(counted, currentSha, { requireCodexOrFallback: true }).kind !== 'converged'
+  ) {
     return 'review_locally';
   }
   return 'allow';
