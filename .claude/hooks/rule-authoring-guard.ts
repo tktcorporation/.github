@@ -85,10 +85,12 @@ function pathScoped(content: string): boolean {
   return frontmatter !== null && /^paths:/mu.test(frontmatter[1] ?? '');
 }
 
-type Edit = { old_string: string; new_string: string };
+type Edit = { old_string: string; new_string: string; replace_all?: unknown };
 
 /** 編集後の内容と増えた文字数。入力から変更を確定できなければ null。 */
 function proposed(): { after: string; growth: number } | null {
+  // 関数宣言の中では、冒頭の toolInput の絞り込みが型の上で引き継がれないため
+  if (!toolInput) return null;
   if (typeof toolInput.content === 'string') {
     const after = toolInput.content;
     return { after, growth: visible(after) - visible(current) };
@@ -117,8 +119,7 @@ function proposed(): { after: string; growth: number } | null {
       growth += visible(edit.new_string) - visible(edit.old_string);
       continue;
     }
-    const times =
-      replaceAll || (edit as { replace_all?: boolean }).replace_all === true ? count : 1;
+    const times = replaceAll || edit.replace_all === true ? count : 1;
     after =
       times > 1
         ? after.split(edit.old_string).join(edit.new_string)

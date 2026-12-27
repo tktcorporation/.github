@@ -34,6 +34,16 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
+      - name: Check generated agent adapters
+        run: bun scripts/generate-agent-adapters.ts --check
+
+      - name: Test shared tools
+        run: |
+          for package in tools/agent-fleet scripts/docs-lifecycle; do
+            (cd "$package" && bun install --frozen-lockfile && bun test)
+          done
+          (cd tools/agent-fleet && bun run typecheck)
+
       - name: Install hook dependencies
         # hook は Bash の構文解析に使う依存を初回の import 時に入れる。入れた直後の同じプロセスでは
         # 読み込めないので、テストより先に入れておく。
