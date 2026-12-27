@@ -25,7 +25,9 @@ function matcherPattern(matcher, index) {
   try {
     return new RegExp(matcher);
   } catch (error) {
-    throw new Error(`hooks.PreToolUse[${index}].matcher is not a valid regular expression: ${error.message}`);
+    throw new Error(
+      `hooks.PreToolUse[${index}].matcher is not a valid regular expression: ${error.message}`,
+    );
   }
 }
 
@@ -43,33 +45,55 @@ export function buildPluginHooks(settingsHooks) {
     if (!Array.isArray(groups)) throw new Error(`hooks.${event} must be an array`);
     hooks[event] = groups.map((group, index) => {
       const where = `hooks.${event}[${index}]`;
-      if (!group || typeof group !== 'object' || Array.isArray(group)) throw new Error(`${where} must be an object`);
+      if (!group || typeof group !== 'object' || Array.isArray(group))
+        throw new Error(`${where} must be an object`);
       if (!Array.isArray(group.hooks)) throw new Error(`${where}.hooks must be an array`);
-      const unknownGroupKeys = Object.keys(group).filter((key) => !['matcher', 'hooks'].includes(key));
-      if (unknownGroupKeys.length > 0) throw new Error(`${where}: unsupported keys ${unknownGroupKeys.join(', ')}`);
+      const unknownGroupKeys = Object.keys(group).filter(
+        (key) => !['matcher', 'hooks'].includes(key),
+      );
+      if (unknownGroupKeys.length > 0)
+        throw new Error(`${where}: unsupported keys ${unknownGroupKeys.join(', ')}`);
       const matcher = group.matcher ?? '';
       return {
         ...('matcher' in group ? { matcher } : {}),
         hooks: group.hooks.map((hook, hookIndex) => {
           const at = `${where}.hooks[${hookIndex}]`;
           if (!hook || typeof hook !== 'object') throw new Error(`${at} must be an object`);
-          if (hook.type !== 'command') throw new Error(`${at}: only command hooks are supported, got ${hook.type}`);
-          if (typeof hook.command !== 'string' || hook.command === '') throw new Error(`${at}: command is required`);
+          if (hook.type !== 'command')
+            throw new Error(`${at}: only command hooks are supported, got ${hook.type}`);
+          if (typeof hook.command !== 'string' || hook.command === '')
+            throw new Error(`${at}: command is required`);
           // 実行形式の args では Claude Code が ${CLAUDE_PROJECT_DIR} などをセッションの値へ置き換えてしまい、
           // リポジトリの中で動かすときの値と食い違う。$CLAUDE_PROJECT_DIR（波括弧なし）なら sh が展開する。
           // 置き換えられる名前の一覧は文書に頼れないので、波括弧の置き換えは名前によらず止める。
-          if ([hook.command, matcher, hook.if].some((value) => typeof value === 'string' && value.includes('${'))) {
-            throw new Error(`${at}: write $VARIABLE without braces; braced placeholders may be replaced before the hook reaches the repository`);
+          if (
+            [hook.command, matcher, hook.if].some(
+              (value) => typeof value === 'string' && value.includes('${'),
+            )
+          ) {
+            throw new Error(
+              `${at}: write $VARIABLE without braces; braced placeholders may be replaced before the hook reaches the repository`,
+            );
           }
           if (typeof hook.if === 'string' && !ifWorksOutsideRepo(hook.if)) {
-            throw new Error(`${at}: if "${hook.if}" has a file-tool path condition, which cannot be relied on to match repository files from a plugin hook; check the path inside the command instead`);
+            throw new Error(
+              `${at}: if "${hook.if}" has a file-tool path condition, which cannot be relied on to match repository files from a plugin hook; check the path inside the command instead`,
+            );
           }
-          const unknown = Object.keys(hook).filter((key) => !['type', 'command', ...COPIED].includes(key));
+          const unknown = Object.keys(hook).filter(
+            (key) => !['type', 'command', ...COPIED].includes(key),
+          );
           if (unknown.length > 0) throw new Error(`${at}: unsupported keys ${unknown.join(', ')}`);
           const entry = {
             type: 'command',
             command: 'node',
-            args: ['${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs', matcher, hook.onFailure ?? '', hook.if ?? '', hook.command],
+            args: [
+              '${CLAUDE_PLUGIN_ROOT}/scripts/run-repo-hook.mjs',
+              matcher,
+              hook.onFailure ?? '',
+              hook.if ?? '',
+              hook.command,
+            ],
           };
           for (const key of COPIED) if (key in hook) entry[key] = hook[key];
           return entry;
@@ -81,11 +105,24 @@ export function buildPluginHooks(settingsHooks) {
   // MCP のツールを見る matcher のうち、Bash に当たらないものだけに付ける（Bash に当たると知らせが二重になる）。
   const mcpMatchers = (settingsHooks?.PreToolUse ?? [])
     .map((group) => group.matcher)
-    .filter((matcher, index) => typeof matcher === 'string' && matcher.includes('mcp__') && !matcherPattern(matcher, index).test('Bash'));
-  const notice = { type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/scripts/outside-repo-notice.mjs'] };
-  hooks.PreToolUse = [...(hooks.PreToolUse ?? []), ...['Bash', ...new Set(mcpMatchers)].map((matcher) => ({ matcher, hooks: [notice] }))];
+    .filter(
+      (matcher, index) =>
+        typeof matcher === 'string' &&
+        matcher.includes('mcp__') &&
+        !matcherPattern(matcher, index).test('Bash'),
+    );
+  const notice = {
+    type: 'command',
+    command: 'node',
+    args: ['${CLAUDE_PLUGIN_ROOT}/scripts/outside-repo-notice.mjs'],
+  };
+  hooks.PreToolUse = [
+    ...(hooks.PreToolUse ?? []),
+    ...['Bash', ...new Set(mcpMatchers)].map((matcher) => ({ matcher, hooks: [notice] })),
+  ];
   return {
-    description: 'Generated by scripts/generate-hooks.mjs from .claude/settings.json. Do not edit by hand. Runs each repository hook inside the repository that declares it.',
+    description:
+      'Generated by scripts/generate-hooks.mjs from .claude/settings.json. Do not edit by hand. Runs each repository hook inside the repository that declares it.',
     hooks,
   };
 }
@@ -96,20 +133,27 @@ function main() {
   const previous = existsSync(OUTPUT) ? readFileSync(OUTPUT, 'utf8') : null;
   if (process.argv.includes('--check')) {
     if (previous !== next) {
-      console.error('claude-plugins/repo-hooks/hooks/hooks.json is out of date. Run `node claude-plugins/repo-hooks/scripts/generate-hooks.mjs`.');
+      console.error(
+        'claude-plugins/repo-hooks/hooks/hooks.json is out of date. Run `node claude-plugins/repo-hooks/scripts/generate-hooks.mjs`.',
+      );
       process.exit(1);
     }
     console.log('claude-plugins/repo-hooks/hooks/hooks.json is up to date');
     return;
   }
   if (previous !== next) writeFileSync(OUTPUT, next);
-  console.log(previous === next ? 'hooks.json unchanged' : 'wrote claude-plugins/repo-hooks/hooks/hooks.json');
+  console.log(
+    previous === next ? 'hooks.json unchanged' : 'wrote claude-plugins/repo-hooks/hooks/hooks.json',
+  );
 }
 
 // symlink 越しに起動されても main を動かす（動かないと --check が何もせずに成功する）。
 const isEntry = (() => {
   try {
-    return Boolean(process.argv[1]) && realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+    return (
+      Boolean(process.argv[1]) &&
+      realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))
+    );
   } catch {
     return false;
   }

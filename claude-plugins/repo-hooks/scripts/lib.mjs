@@ -4,7 +4,16 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { say } from './message.mjs';
@@ -13,11 +22,23 @@ import { say } from './message.mjs';
 export const DEFAULT_OWNERS = ['tktcorporation'];
 
 export function ownersFrom(env) {
-  return env.REPO_HOOKS_OWNERS ? env.REPO_HOOKS_OWNERS.split(',').map((owner) => owner.trim()).filter(Boolean) : DEFAULT_OWNERS;
+  return env.REPO_HOOKS_OWNERS
+    ? env.REPO_HOOKS_OWNERS.split(',')
+        .map((owner) => owner.trim())
+        .filter(Boolean)
+    : DEFAULT_OWNERS;
 }
 
 // セッションに GIT_DIR などがあると、git はどのディレクトリでもそのリポジトリを答える。パスから決めるために外す。
-export const REPOSITORY_OVERRIDES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
+export const REPOSITORY_OVERRIDES = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_NAMESPACE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+];
 
 function gitEnv(extra = {}) {
   const env = { ...process.env, ...extra };
@@ -60,7 +81,9 @@ export function locate(path) {
 }
 
 function hasRepoSettings(root) {
-  return ['settings.json', 'settings.local.json'].some((name) => existsSync(join(root, '.claude', name)));
+  return ['settings.json', 'settings.local.json'].some((name) =>
+    existsSync(join(root, '.claude', name)),
+  );
 }
 
 function eligible(root, owners) {
@@ -77,7 +100,8 @@ function eligible(root, owners) {
 export function resolveTarget(input, owners = DEFAULT_OWNERS) {
   const here = locate(input?.cwd);
   if (here.root && eligible(here.root, owners)) return { roots: [here.root], fromCwd: true };
-  const toolInput = input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
+  const toolInput =
+    input && typeof input.tool_input === 'object' && input.tool_input ? input.tool_input : {};
   const roots = new Set();
   for (const path of [toolInput.file_path, toolInput.notebook_path, toolInput.path]) {
     if (typeof path !== 'string') continue;
@@ -108,13 +132,20 @@ function isDirectoryPath(path) {
 export function governedChildren(cwd, owners = DEFAULT_OWNERS) {
   if (typeof cwd !== 'string' || !isAbsolute(cwd) || !existsSync(cwd)) return [];
   try {
-    return readdirSync(cwd, { withFileTypes: true })
-      .filter((entry) => !entry.name.startsWith('.'))
-      .map((entry) => join(cwd, entry.name))
-      // シンボリックリンク越しのリポジトリも cd すれば対象になるので、リンク先がディレクトリなら含める。
-      .filter((dir) => isDirectoryPath(dir))
-      // cd した後に対象になるものだけを知らせるので、対象を決めるときと同じく git に最上位を尋ねる。
-      .filter((dir) => existsSync(join(dir, '.git')) && locate(dir).root === realpathOrNull(dir) && eligible(dir, owners));
+    return (
+      readdirSync(cwd, { withFileTypes: true })
+        .filter((entry) => !entry.name.startsWith('.'))
+        .map((entry) => join(cwd, entry.name))
+        // シンボリックリンク越しのリポジトリも cd すれば対象になるので、リンク先がディレクトリなら含める。
+        .filter((dir) => isDirectoryPath(dir))
+        // cd した後に対象になるものだけを知らせるので、対象を決めるときと同じく git に最上位を尋ねる。
+        .filter(
+          (dir) =>
+            existsSync(join(dir, '.git')) &&
+            locate(dir).root === realpathOrNull(dir) &&
+            eligible(dir, owners),
+        )
+    );
   } catch {
     return [];
   }
@@ -127,7 +158,8 @@ export function governedChildren(cwd, owners = DEFAULT_OWNERS) {
  */
 export function repoOfRemote(url) {
   if (typeof url !== 'string') return null;
-  const tidy = (owner, repo) => (owner && repo ? `${owner}/${repo.replace(/\.git$/, '')}`.toLowerCase() : null);
+  const tidy = (owner, repo) =>
+    owner && repo ? `${owner}/${repo.replace(/\.git$/, '')}`.toLowerCase() : null;
   // scp の書き方（ユーザー名を省いた github.com:owner/repo も remote の URL として有効）。
   const scp = /^(?:[\w.-]+@)?github\.com:([^/]+)\/([^/]+?)\/?$/.exec(url.trim());
   if (scp) return tidy(scp[1], scp[2]);
@@ -138,13 +170,18 @@ export function repoOfRemote(url) {
     return null;
   }
   const segments = parsed.pathname.split('/').filter(Boolean);
-  if (parsed.hostname.toLowerCase() === 'github.com') return segments.length >= 2 ? tidy(segments[0], segments[1]) : null;
+  if (parsed.hostname.toLowerCase() === 'github.com')
+    return segments.length >= 2 ? tidy(segments[0], segments[1]) : null;
   // クラウドの git の中継（Anthropic の agent-proxy）。clone はここを通る。
-  if (parsed.hostname.toLowerCase() === 'api.anthropic.com' && segments.slice(0, 5).join('/') === 'v1/code/agent-proxy/git/github.com') {
+  if (
+    parsed.hostname.toLowerCase() === 'api.anthropic.com' &&
+    segments.slice(0, 5).join('/') === 'v1/code/agent-proxy/git/github.com'
+  ) {
     return segments.length >= 7 ? tidy(segments[5], segments[6]) : null;
   }
   if (['127.0.0.1', 'localhost'].includes(parsed.hostname) && segments[0] === 'git') {
-    const rest = segments[1]?.toLowerCase() === 'github.com' ? segments.slice(2) : segments.slice(1);
+    const rest =
+      segments[1]?.toLowerCase() === 'github.com' ? segments.slice(2) : segments.slice(1);
     return rest.length >= 2 ? tidy(rest[0], rest[1]) : null;
   }
   return null;
@@ -160,7 +197,8 @@ export function ownerOfRemote(url) {
  * 書き換える前の値を読む。URL が 1 つでなければ null。
  */
 function originUrl(root) {
-  const urls = git(root, ['config', '--get-all', 'remote.origin.url'])?.split('\n').filter(Boolean) ?? [];
+  const urls =
+    git(root, ['config', '--get-all', 'remote.origin.url'])?.split('\n').filter(Boolean) ?? [];
   return urls.length === 1 ? urls[0] : null;
 }
 
@@ -209,7 +247,9 @@ export function readHooks(root, errors = []) {
     try {
       text = readFileSync(file, 'utf8');
     } catch (error) {
-      errors.push(say`repo-hooks could not read ${file}, so none of its hooks ran: ${error?.code ?? 'read failed'}`);
+      errors.push(
+        say`repo-hooks could not read ${file}, so none of its hooks ran: ${error?.code ?? 'read failed'}`,
+      );
       continue;
     }
     let settings;
@@ -217,7 +257,9 @@ export function readHooks(root, errors = []) {
       settings = JSON.parse(text);
     } catch {
       // JSON.parse のメッセージはファイルの中身を引用するので載せない（チェックアウト中のブランチの文字がそのまま Claude へ届く）。
-      errors.push(say`repo-hooks could not read ${file}, so none of its hooks ran: it is not valid JSON`);
+      errors.push(
+        say`repo-hooks could not read ${file}, so none of its hooks ran: it is not valid JSON`,
+      );
       continue;
     }
     if (typeof settings?.disableAllHooks === 'boolean') disabled = settings.disableAllHooks;
@@ -283,7 +325,8 @@ export function firstTimeInSession(text, input, env) {
     for (const entry of readdirSync(notices)) {
       try {
         const old = join(notices, entry);
-        if (Date.now() - statSync(old).mtimeMs > NOTICE_TTL_MS) rmSync(old, { recursive: true, force: true });
+        if (Date.now() - statSync(old).mtimeMs > NOTICE_TTL_MS)
+          rmSync(old, { recursive: true, force: true });
       } catch {
         // ほかのプロセスが先に消した
       }

@@ -86,7 +86,8 @@ export type PullRequestLookup =
 
 export interface ReviewThreadComment {
   databaseId: number;
-  author: { login: string } | null;
+  author: { __typename?: string; login: string } | null;
+  authorAssociation?: string;
   body: string;
 }
 
@@ -95,10 +96,8 @@ export interface ReviewThread {
   isResolved: boolean;
   path: string;
   line: number | null;
-  /** 最後のコメント 1 件。 */
+  /** 新しい方から 100 件までのコメント（古い順）。 */
   comments: { nodes: ReviewThreadComment[] };
-  /** 最初のコメント 1 件。 */
-  firstComment: { nodes: Omit<ReviewThreadComment, 'databaseId'>[] };
 }
 
 export interface GitHubPort {
@@ -324,8 +323,7 @@ const THREAD_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:Str
     reviewThreads(first:100, after:$after){
       pageInfo{ hasNextPage endCursor }
       nodes{ id isResolved path line
-        comments(last:1){ nodes{ databaseId author{ login } body } }
-        firstComment: comments(first:1){ nodes{ author{ login } body } }
+        comments(last:100){ nodes{ databaseId author{ __typename login } authorAssociation body } }
       }
     }
   } }
@@ -337,7 +335,7 @@ function isAuthor(value: unknown): value is { login: string } | null {
 
 function isThread(value: unknown): value is ReviewThread {
   if (!isRecord(value)) return false;
-  const { comments, firstComment } = value;
+  const { comments } = value;
   return (
     typeof value.id === 'string' &&
     typeof value.isResolved === 'boolean' &&
@@ -351,11 +349,6 @@ function isThread(value: unknown): value is ReviewThread {
         typeof node.databaseId === 'number' &&
         isAuthor(node.author) &&
         typeof node.body === 'string',
-    ) &&
-    isRecord(firstComment) &&
-    Array.isArray(firstComment.nodes) &&
-    firstComment.nodes.every(
-      (node) => isRecord(node) && isAuthor(node.author) && typeof node.body === 'string',
     )
   );
 }
