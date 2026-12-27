@@ -67,6 +67,11 @@ function versionAt(ref: string, document: LegalDocument) {
   return prose.length === 0 ? undefined : { prose, revision };
 }
 
+/** 検査する中身の親になるコミット。マージの途中なら相手も含め、コミット前の判定をマージした後の判定と揃える */
+const parents = ['HEAD', 'MERGE_HEAD'].filter(
+  (ref) => git('rev-parse', '--quiet', '--verify', ref) !== undefined,
+);
+
 /** 分岐点。CI で辿れないときは、改訂日の検査が黙って消えないように止める */
 function mergeBase(): string | undefined {
   const required = process.env.GITHUB_BASE_REF;
@@ -75,7 +80,7 @@ function mergeBase(): string | undefined {
     ? [`origin/${required}`]
     : [origin, 'origin/main', 'origin/master', 'main', 'master'];
   const found = candidates
-    .map((ref) => (ref ? git('merge-base', ref, 'HEAD')?.trim() : undefined))
+    .map((ref) => (ref ? git('merge-base', ref, ...parents)?.trim() : undefined))
     .find(Boolean);
   if (!found && required)
     throw new Error(`${required} との分岐点が見つかりません。base の履歴を取得してください`);
@@ -84,14 +89,15 @@ function mergeBase(): string | undefined {
 
 const DAY = '--date=format-local:%Y-%m-%d';
 /**
- * 文面を変えた日。HEAD と違えば今日、同じなら、分岐点から後で文面を変えた最後のコミットの日。
+ * 文面を変えた日。どの親とも違えば今日、同じなら、分岐点から後で文面を変えた最後のコミットの日。
  * 画面のほかの文言と同じファイルに文面を持つことがあるので、ファイルではなく文面が変わったコミットを探す。
  */
 function changedOn(document: LegalDocument, head: string, base: string): string {
   const textAt = (ref: string) => comparable(versionAt(ref, document)?.prose ?? []);
-  if (textAt('HEAD') !== head) return new Intl.DateTimeFormat('sv-SE', { timeZone }).format();
-  const range = `${base}..HEAD`;
-  const commits = git('log', '--no-merges', DAY, '--format=%H %ad', range, '--', document.path);
+  if (parents.every((ref) => textAt(ref) !== head))
+    return new Intl.DateTimeFormat('sv-SE', { timeZone }).format();
+  const range = [`^${base}`, ...parents];
+  const commits = git('log', '--no-merges', DAY, '--format=%H %ad', ...range, '--', document.path);
   const changed = commits
     ?.split('\n')
     .filter(Boolean)
@@ -145,20 +151,17 @@ for (const document of config.documents) {
 
   const before = base === undefined ? undefined : versionAt(base, document);
   if (before === undefined) uncompared.push(document.name);
-  // 取り込み中のマージの相手。相手の側で足された文と改訂は、この変更のものに数えない
-  const merging = versionAt('MERGE_HEAD', document);
-  const past = [before, merging].filter((version) => version !== undefined);
-  const newer = past.find(({ revision }) => revision && isRevisionReverted(revision, current));
-  if (newer) {
+  if (base === undefined || before === undefined) continue;
+  if (before.revision !== undefined && isRevisionReverted(before.revision, current)) {
     problems.push(
-      `${document.name}の改訂日か版（${path}）が、${newer.revision} から ${current} に戻っています。${newer.revision} 以降の値にしてください`,
+      `${document.name}の改訂日か版（${path}）が、${before.revision} から ${current} に戻っています。${before.revision} 以降の値にしてください`,
     );
     continue;
   }
-  const same = past.some(({ prose }) => comparable(prose) === comparable(head));
-  if (base === undefined || before === undefined || same) continue;
-  const known = [...before.prose, ...(merging?.prose ?? [])];
-  added.push(...addedSentences(known, head).map((sentence) => `${document.name}: ${sentence}`));
+  if (comparable(before.prose) === comparable(head)) continue;
+  added.push(
+    ...addedSentences(before.prose, head).map((sentence) => `${document.name}: ${sentence}`),
+  );
   const day = changedOn(document, comparable(head), base);
   if (
     before.revision !== undefined &&

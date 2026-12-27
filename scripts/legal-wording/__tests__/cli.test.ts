@@ -237,6 +237,35 @@ describe('コミット前', () => {
       expect(out).not.toContain(PLAIN);
       expect(err).toContain('2026-01-01-v2 です');
     });
+
+    test('取り込みながら文面を変えたのに、版が取り込んだ値のままなら、日付が base より新しくても止める', () => {
+      run(['git', 'merge', '--abort']);
+      git('checkout', '-q', 'main');
+      version('2026-01-02-v1');
+      commit('main 2', '2026-01-02T03:00:00Z');
+      git('checkout', '-q', 'topic');
+      run(['git', 'merge', '--no-commit', 'main']);
+      copy(`${PLAIN}送信もします。`, 'こちらの変更');
+      git('add', '-A');
+      expect(check('--staged').err).toContain('2026-01-02-v1 です');
+      commit('merge');
+      expect(check().err).toContain('2026-01-02-v1 です');
+    });
+
+    test('default branch に無い改訂を別のブランチから取り込んでも、改訂した日の版なら通す', () => {
+      run(['git', 'merge', '--abort']);
+      git('checkout', '-q', '-b', 'lower', 'main');
+      copy(`${PLAIN}送信もします。`);
+      version('2026-01-03-v1');
+      commit('lower', '2026-01-03T03:00:00Z');
+      git('checkout', '-q', 'topic');
+      run(['git', 'merge', '--no-commit', 'lower']);
+      copy(`${PLAIN}送信もします。`, 'こちらの変更');
+      git('add', '-A');
+      expect(check('--staged')).toMatchObject({ code: 0, err: '' });
+      commit('merge');
+      expect(check()).toMatchObject({ code: 0, err: '' });
+    });
   });
 
   test('文面を変えないコミットでは何も出さない', () => {
