@@ -57,14 +57,15 @@ describe('対応してよい相手の見分け', () => {
         outsiderReply,
         row(4, 'OWNER', 'me'),
       ],
-      [row(5, 'NONE', 'stranger')],
+      [{ ...row(5, 'NONE', 'stranger'), submitted_at: '2025-12-31T00:00:00Z' }],
     );
     if (result.kind !== 'found') throw new Error(result.kind);
     expect(result.observations.flatMap(({ commentIds }) => commentIds)).toEqual(['comment:1']);
+    // クラウドでは新しい方から数件だけを渡すので、種類によらず古い順に並べる。
     expect(result.outsiders).toEqual([
+      { id: 'review:5', login: 'stranger', path: null },
       { id: 'comment:2', login: 'stranger', path: 'a.ts' },
       { id: 'comment:3', login: 'stranger', path: 'a.ts' },
-      { id: 'review:5', login: 'stranger', path: null },
     ]);
   });
 

@@ -126,17 +126,29 @@ export function parseGitHubFeedback(
   const outsiders = [
     ...comments
       .filter((comment) => byOthers(comment) && byOutsider(comment))
-      .map((comment) => ({ row: comment, id: `comment:${comment.id}`, path: comment.path })),
+      .map((comment) => ({
+        row: comment,
+        id: `comment:${comment.id}`,
+        path: comment.path,
+        at: comment.created_at,
+      })),
     ...reviews
       .filter(
         (review) => byOthers(review) && byOutsider(review) && review.state === 'CHANGES_REQUESTED',
       )
-      .map((review) => ({ row: review, id: `review:${review.id}`, path: null })),
-  ].map(({ row, id, path }) => ({
-    id,
-    login: row.user?.login ?? '?',
-    path: typeof path === 'string' ? path : null,
-  }));
+      .map((review) => ({
+        row: review,
+        id: `review:${review.id}`,
+        path: null,
+        at: review.submitted_at ?? '',
+      })),
+  ]
+    .toSorted((a, b) => a.at.localeCompare(b.at))
+    .map(({ row, id, path }) => ({
+      id,
+      login: row.user?.login ?? '?',
+      path: typeof path === 'string' ? path : null,
+    }));
   const observations = [
     ...comments
       .filter(
