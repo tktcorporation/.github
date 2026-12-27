@@ -515,7 +515,7 @@ async function stackedBaseDenyReason(
   if (!underHead)
     return (
       unshallowReason ??
-      `PR の base（${base}）のリモートの SHA ${baseSha} が、head の ${headSha} の祖先ではありません。head を ${base} にマージかリベースして、その HEAD でレビューの収束を記録し直し、push してから再実行してください。`
+      `PR の base（${base}）のリモートの SHA ${baseSha} が、head の ${headSha} の祖先ではありません。head を ${base} の上に rebase して（merge commit があると stack としてまとめてマージできません）、その HEAD でレビューの収束を記録し直し、push してから再実行してください。`
     );
   const merged = await isAncestor(baseSha, defaultSha);
   if (typeof merged === 'number')

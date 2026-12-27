@@ -2,8 +2,8 @@
 
 クラウドで PR を作る経路は、gh の REST がリポジトリに届くかで分かれる。どちらの環境かは `bun .claude/hooks/github-doctor.ts` で確かめる（gh の有無と認証、REST と GraphQL のどちらが通るか、勧める作成経路を示す）。
 
-- **gh の REST が届く**（GraphQL を拒否して `gh pr create` が失敗する環境を含む）：`bun .claude/hooks/create-pr.ts --title <題> --body-file <ファイル> [--draft]` で作る。Bash の `gh pr create` と同じ証跡（`.claude/rules/pr-self-review.md` の「仕組み」節）で判定し、作成の応答の head・base を照合する。終了コードと出力の形はスクリプト冒頭にある
-- **gh を使えず、GitHub コネクタを `functions.exec` から呼ぶ**：以下の `.codex/create-reviewed-pr.cjs` を使う
+- **gh の REST が届く**（GraphQL を拒否して `gh pr create` が失敗する環境を含む）：`bun .claude/hooks/create-pr.ts --title <題> --body-file <ファイル> [--draft]` で作る。Bash の `gh pr create` と同じ証跡（`.claude/rules/pr-self-review.md` の「仕組み」節）で判定し、作成の応答の head・base を照合する。積み重ねた PR（`--base` が別の PR のブランチ）は GitHub の stack にも登録する。終了コードと出力の形はスクリプト冒頭にある
+- **gh を使えず、GitHub コネクタを `functions.exec` から呼ぶ**：以下の `.codex/create-reviewed-pr.cjs` を使う。この経路は積み重ねた PR を stack に登録しないので、下から 1 本ずつマージする順を本人に示す
 
 `functions.exec` でツールを呼び出すクラウド環境では、リポジトリの `PreToolUse` フックが自動適用されるとは限らない。このラッパーは共有レビュー判定を実行してからGitHubコネクタを呼ぶ。チェックを単独実行した後、コネクタを直接呼ぶ手順にはしない。
 
