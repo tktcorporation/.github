@@ -81,13 +81,23 @@ function mergeBase(): string | undefined {
   return found;
 }
 
-/** 文面のファイルを変えた日。未コミットの変更があれば今日、無ければ分岐点から後の最後のコミットの日 */
-function changedOn(path: string, base: string): string {
-  const compared = staged ? ['--cached'] : [];
-  const dirty = git('diff', '--quiet', ...compared, 'HEAD', '--', path) === undefined;
-  const range = ['-1', '--date=format-local:%Y-%m-%d', '--format=%ad', `${base}..HEAD`];
-  const committed = dirty ? '' : git('log', ...range, '--', path)?.trim();
-  return committed || new Intl.DateTimeFormat('sv-SE', { timeZone }).format();
+const DAY = '--date=format-local:%Y-%m-%d';
+/**
+ * 文面を変えた日。HEAD と違えば今日、同じなら、分岐点から後で文面を変えた最後のコミットの日。
+ * 画面のほかの文言と同じファイルに文面を持つことがあるので、ファイルではなく文面が変わったコミットを探す。
+ */
+function changedOn(document: LegalDocument, head: string, base: string): string {
+  const textAt = (ref: string) => comparable(versionAt(ref, document)?.prose ?? []);
+  if (textAt('HEAD') !== head) return new Intl.DateTimeFormat('sv-SE', { timeZone }).format();
+  const range = `${base}..HEAD`;
+  const commits = git('log', '--no-merges', DAY, '--format=%H %ad', range, '--', document.path);
+  const changed = commits
+    ?.split('\n')
+    .filter(Boolean)
+    .map((line) => line.split(' '))
+    .find(([sha]) => textAt(`${sha}`) !== textAt(`${sha}^`));
+  // どのコミットでもなければ、マージの解消で変わっている
+  return changed?.[1] ?? git('log', '-1', DAY, '--format=%ad')?.trim() ?? '';
 }
 
 /** スキルの節の本文。見出しが無ければ、スキルを読むよう案内する */
@@ -139,16 +149,13 @@ for (const document of config.documents) {
   // 取り込み中のマージでは、相手の側で足された文を、この変更で足した文に数えない
   const known = [...before.prose, ...(versionAt('MERGE_HEAD', document)?.prose ?? [])];
   added.push(...addedSentences(known, head).map((sentence) => `${document.name}: ${sentence}`));
+  const day = changedOn(document, comparable(head), base);
   if (
     before.revision !== undefined &&
-    isRevisionStale(document, {
-      base: before.revision,
-      head: current,
-      changedOn: changedOn(document.path, base),
-    })
+    isRevisionStale(document, { base: before.revision, head: current, changedOn: day })
   )
     problems.push(
-      `${document.name}の文面を変えましたが、${path} の改訂日か版が ${current} のままです。更新してください`,
+      `${document.name}の文面を ${day} に変えましたが、${path} の改訂日か版は ${current} です。変えた日の日付に更新してください`,
     );
 }
 

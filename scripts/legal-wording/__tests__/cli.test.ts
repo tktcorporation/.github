@@ -91,7 +91,7 @@ describe('lint と CI', () => {
     const { code, err } = check();
     expect(code).toBe(1);
     expect(err).toContain('copy.ts:2 ポリシーの「ブラウザごと」');
-    expect(err).toContain('2026-01-01-v1 のままです');
+    expect(err).toContain('2026-01-01-v1 です');
   });
 
   test('版を上げた分類の言葉の文は通り、足した文と確かめ方が出る', () => {
@@ -122,7 +122,7 @@ describe('lint と CI', () => {
   test('文面の定数を改名した変更でも、base の文面と比べる', () => {
     write('copy.ts', `export const TERMS = ["${PLAIN}"];\n`);
     configure({ constant: 'TERMS' });
-    expect(check().err).toContain('2026-01-01-v1 のままです');
+    expect(check().err).toContain('2026-01-01-v1 です');
   });
 
   test('CI では PR の base と比べ、積み重ねた PR の版の上げ忘れを止める', () => {
@@ -134,7 +134,7 @@ describe('lint と CI', () => {
     commit('upper');
     expect(check().code).toBe(0);
     const stacked = run(['env', 'GITHUB_BASE_REF=lower', 'node', 'scripts/legal-wording/cli.ts']);
-    expect(stacked.err).toContain(`${TODAY}-v1 のままです`);
+    expect(stacked.err).toContain(`${TODAY}-v1 です`);
   });
 
   test('版を毎回変えない文書は、文面を変えた日より古い改訂日で落とす', () => {
@@ -147,9 +147,19 @@ describe('lint と CI', () => {
     commit('same day', '2026-01-01T20:00:00Z');
     expect(check().code).toBe(0);
     copy(`${PLAIN}送信もします。`);
-    expect(check().err).toContain('2026-01-02 のままです');
+    expect(check().err).toContain('2026-01-02 です');
     version('2026年1月2日');
     expect(check().err).toContain('YYYY-MM-DD で始まる値');
+  });
+
+  test('同じ日に枝番を上げた後、文面と関係の無い変更が続いても通る', () => {
+    copy(PLAIN);
+    version('2026-01-01-v2');
+    commit('policy', '2026-01-01T03:00:00Z');
+    copy(PLAIN, '保存する');
+    expect(check().code).toBe(0);
+    commit('menu', '2026-01-05T03:00:00Z');
+    expect(check().code).toBe(0);
   });
 
   test('手元では origin の default branch と比べる', () => {
@@ -157,7 +167,7 @@ describe('lint と CI', () => {
     git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
     git('branch', '-qD', 'main');
     copy(PLAIN);
-    expect(check().err).toContain('2026-01-01-v1 のままです');
+    expect(check().err).toContain('2026-01-01-v1 です');
   });
 
   test('比べる元の文面が無ければ、確かめていないことを伝える', () => {
@@ -190,7 +200,7 @@ describe('コミット前', () => {
     copy(PLAIN);
     git('add', '-A');
     version(`${TODAY}-v1`);
-    expect(check('--staged').err).toContain('2026-01-01-v1 のままです');
+    expect(check('--staged').err).toContain('2026-01-01-v1 です');
   });
 
   test('マージで取り込んだ文は、足した文に数えない', () => {
