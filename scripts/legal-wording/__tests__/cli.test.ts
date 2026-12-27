@@ -271,6 +271,15 @@ describe('コミット前', () => {
       expect(check()).toMatchObject({ code: 0, err: '' });
     });
 
+    test('相手の改訂を捨てて自分の側で解消しても、コミット前に、マージした後と同じ指摘を出す', () => {
+      copy(BASE, 'こちらの変更');
+      version('2026-01-01-v1');
+      git('add', '-A');
+      expect(check('--staged').err).toContain('2026-01-01-v2 から 2026-01-01-v1 に戻っています');
+      commit('merge');
+      expect(check().err).toContain('2026-01-01-v2 から 2026-01-01-v1 に戻っています');
+    });
+
     test('競合の解消で文面が変われば、解消した日の改訂として扱う', () => {
       run(['git', 'merge', '--abort']);
       copy('こちらの文。', 'こちらの変更');

@@ -2,7 +2,7 @@
  * 公開する法的文書の書き方の検査。対象は `.config/legal-wording.json`、判定は `wording.ts`。
  *
  *   node scripts/legal-wording/cli.ts           指摘があれば落とす（lint と CI 用）
- *   node scripts/legal-wording/cli.ts --staged  これからコミットする中身を検査する。文面が HEAD と同じなら何も出さない（pre-commit 用）
+ *   node scripts/legal-wording/cli.ts --staged  これからコミットする中身を検査する。そのコミットで文面が変わらなければ何も出さない（pre-commit 用）
  *   node scripts/legal-wording/cli.ts --guide   落とさず、案内だけを出す（エージェントのフック用。`hook.ts` が呼ぶ）
  *
  * base は、PR の base（CI では GITHUB_BASE_REF、手元では origin の default branch）と HEAD の分岐点。積み重ねた PR を
@@ -125,7 +125,7 @@ const problems: string[] = [];
 const added: string[] = [];
 /** 比べる文面が base に無かった文書 */
 const uncompared: string[] = [];
-let changedFromHead = false;
+let changedByCommit = false;
 
 for (const document of config.documents) {
   const { prose: head, unread } = readProse(document, read(document.path));
@@ -133,8 +133,9 @@ for (const document of config.documents) {
     throw new Error(
       `${document.path} から${document.name}の文面（${unread.join('・')}）を読めません。文面を持つ定数は、参照先も含めて ${CONFIG_PATH} の constants に並べてください`,
     );
-  if (staged && comparable(versionAt('HEAD', document)?.prose ?? []) !== comparable(head))
-    changedFromHead = true;
+  const unchanged = (ref: string) =>
+    comparable(versionAt(ref, document)?.prose ?? []) === comparable(head);
+  if (staged && !parents.every(unchanged)) changedByCommit = true;
   for (const { line, rule, text } of findWordingProblems(document, head))
     problems.push(
       `${document.path}:${line} ${document.name}の「${text}」は${rule}です。分類と目的で書き、細部はヘルプや画面の説明に移してください`,
@@ -191,7 +192,7 @@ const addedText =
 if (guideOnly) {
   const guide = [problemText, addedText].filter(Boolean).join('\n\n');
   if (guide) console.log(guide);
-} else if (!staged || changedFromHead) {
+} else if (!staged || changedByCommit) {
   if (addedText && !process.env.CI) console.log(`${addedText}\n`);
   if (problemText) {
     console.error(`❌ ${problemText}`);
