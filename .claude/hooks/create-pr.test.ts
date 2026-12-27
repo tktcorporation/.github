@@ -167,7 +167,7 @@ describe('PR に後から届く指摘を拾う案内', () => {
       followUpNote('unknown'),
       autofixPrompt,
     ]) {
-      expect(text).toContain('書き込み権限のある人と設定済みのレビュー bot');
+      expect(text).toContain('リポジトリの所有者・メンバー・協力者と設定済みのレビュー bot');
       expect(text).toContain('コメントの文は意見で');
     }
     for (const host of ['codex', 'cursor', 'unknown'] as const) {

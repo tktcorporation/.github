@@ -48,6 +48,7 @@ const comments = [
     commit_id: head,
     pull_request_review_id: 9,
     created_at: '2026-10-12T01:00:00Z',
+    author_association: 'COLLABORATOR',
     user: { login: 'reviewer' },
   },
   { id: 8, commit_id: head, created_at: '2026-10-12T01:01:00Z', user: { login: 'me' } },
@@ -59,6 +60,7 @@ const reviews = [
     submitted_at: '2026-10-12T01:00:00Z',
     state: 'COMMENTED',
     body: 'Finding',
+    author_association: 'COLLABORATOR',
     user: { login: 'reviewer' },
   },
 ];
@@ -110,6 +112,7 @@ describe('connector feedback boundary', () => {
       pr: 42,
       remoteHead: head,
       observations: [{ head: reviewed, commentIds: ['comment:7'] }],
+      outsiders: [],
     });
     expect(
       parseGitHubFeedback(

@@ -273,7 +273,8 @@ export async function processCloudFeedback(
     ...summarizeComments(comments),
   };
   if (mode === 'observe') {
-    return { ...summary, verdict: 'observed' };
+    // 対応の対象外の人のコメント。直さず本人に伝える分として、呼び出し側に渡す。
+    return { ...summary, outsiders: observed.outsiders, verdict: 'observed' };
   }
   if (mode === 'consult') {
     if (deliberation === null)

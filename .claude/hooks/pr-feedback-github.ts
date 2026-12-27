@@ -1,6 +1,14 @@
+import { mayActOn } from './feedback-author.ts';
 import { createGitHubPort } from './github-port.ts';
 import type { GitHubPort, GitHubUnavailableCause } from './github-port.ts';
 import type { FeedbackObservation } from './pr-feedback-policy.ts';
+
+/** 対応してよい相手でない人の指摘。レビューのやり直しや push の判定には数えず、本人に伝える。 */
+export interface OutsiderFeedback {
+  id: string;
+  login: string;
+  path: string | null;
+}
 
 /** GitHub の返答をドメインの外部指摘へ変換する境界。 */
 export type GitHubFeedback =
@@ -11,6 +19,7 @@ export type GitHubFeedback =
       pr: number;
       remoteHead: string;
       observations: Omit<FeedbackObservation, 'roundsAtFeedback'>[];
+      outsiders: OutsiderFeedback[];
     };
 
 interface ReviewComment {
@@ -19,6 +28,7 @@ interface ReviewComment {
   created_at: string;
   pull_request_review_id?: number | null;
   in_reply_to_id?: number;
+  path?: unknown;
   user: { login: string } | null;
 }
 
@@ -107,11 +117,30 @@ export function parseGitHubFeedback(
   }
   const login = viewerLogin.trim().toLowerCase();
   const reviewedHeads = new Map(reviews.map((review) => [review.id, review.commit_id]));
+  const byOthers = (row: { user: { login: string } | null }): boolean =>
+    row.user?.login.toLowerCase() !== login;
+  // 誰でも書けるコメントを数えると、部外者が push を止めたりレビューを繰り返させたりできる。
+  // 立場の欄が無い応答では部外者と決められないので、数えて push を止める側に倒す。
+  const byOutsider = (row: object): boolean => 'author_association' in row && !mayActOn(row);
+  const outsiders = [
+    ...comments
+      .filter((comment) => byOthers(comment) && byOutsider(comment))
+      .map((comment) => ({ row: comment, id: `comment:${comment.id}`, path: comment.path })),
+    ...reviews
+      .filter(
+        (review) => byOthers(review) && byOutsider(review) && review.state === 'CHANGES_REQUESTED',
+      )
+      .map((review) => ({ row: review, id: `review:${review.id}`, path: null })),
+  ].map(({ row, id, path }) => ({
+    id,
+    login: row.user?.login ?? '?',
+    path: typeof path === 'string' ? path : null,
+  }));
   const observations = [
     ...comments
       .filter(
         (comment) =>
-          comment.user?.login.toLowerCase() !== login && comment.in_reply_to_id === undefined,
+          byOthers(comment) && !byOutsider(comment) && comment.in_reply_to_id === undefined,
       )
       .map((comment) => ({
         at: comment.created_at,
@@ -123,7 +152,8 @@ export function parseGitHubFeedback(
       .filter(
         (review) =>
           review.submitted_at !== null &&
-          review.user?.login.toLowerCase() !== login &&
+          byOthers(review) &&
+          !byOutsider(review) &&
           review.state === 'CHANGES_REQUESTED',
       )
       .map((review) => ({
@@ -140,6 +170,7 @@ export function parseGitHubFeedback(
     pr: number,
     remoteHead: typeof remoteHead === 'string' ? remoteHead : '',
     observations,
+    outsiders,
   };
 }
 

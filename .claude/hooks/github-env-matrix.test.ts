@@ -195,6 +195,7 @@ async function checkout(profile: Profile, data: DataState): Promise<Checkout> {
               path: 'src/app.ts',
               line: 3,
               body: '境界の検証が抜けています',
+              author_association: 'COLLABORATOR',
               user: { login: 'reviewer' },
             },
           ]
@@ -208,6 +209,7 @@ async function checkout(profile: Profile, data: DataState): Promise<Checkout> {
               commit_id: sha,
               submitted_at: '2026-09-23T00:00:02Z',
               state: 'CHANGES_REQUESTED',
+              author_association: 'COLLABORATOR',
               user: { login: 'reviewer' },
             },
           ]

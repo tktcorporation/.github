@@ -86,7 +86,8 @@ export type PullRequestLookup =
 
 export interface ReviewThreadComment {
   databaseId: number;
-  author: { login: string } | null;
+  author: { __typename?: string; login: string } | null;
+  authorAssociation?: string;
   body: string;
 }
 
@@ -324,8 +325,8 @@ const THREAD_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:Str
     reviewThreads(first:100, after:$after){
       pageInfo{ hasNextPage endCursor }
       nodes{ id isResolved path line
-        comments(last:1){ nodes{ databaseId author{ login } body } }
-        firstComment: comments(first:1){ nodes{ author{ login } body } }
+        comments(last:1){ nodes{ databaseId author{ __typename login } authorAssociation body } }
+        firstComment: comments(first:1){ nodes{ author{ __typename login } authorAssociation body } }
       }
     }
   } }
