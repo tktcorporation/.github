@@ -43,7 +43,7 @@ const copy = (policy: string, menu = '保存') =>
 const version = (value: string) =>
   write('versions.ts', `export const V = { privacy: "${value}" };\n`);
 
-const REVISION = { path: 'versions.ts', pattern: 'privacy: "([^"]+)"' };
+const REVISION = { path: 'versions.ts', pattern: 'privacy: "([^"]*)"' };
 /** `more` には、2 つ目の Markdown の文書のファイル名を渡す */
 const configure = ({ constant = 'POLICY', everyChange = true, more = '' } = {}) =>
   write(
@@ -209,6 +209,8 @@ describe('lint と CI', () => {
 
   test('改訂日の正本から値を読めなければ落とす', () => {
     write('versions.ts', 'export const V = {};\n');
+    expect(check().err).toContain('改訂日か版');
+    version('');
     expect(check().err).toContain('改訂日か版');
     rmSync(join(root, 'versions.ts'));
     expect(check().err).toContain('改訂日か版');
