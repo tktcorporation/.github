@@ -71,7 +71,7 @@ function proseOf(
 ): Prose[] {
   const { line } = node.loc.start;
   const read = (part: Expression) => proseOf(part, constants, within);
-  /** 文に埋め込む値。配列など、1 つの文にならない値は、表示が決めた形と違うので読まない */
+  /** 文に埋め込む値。複数の文面を持つ配列などは、つなぎ方が表示と違うので読まない */
   const inline = (part: Expression) => {
     const [only, ...others] = read(part);
     if (!only || others.length > 0) throw new Unreadable(part);
