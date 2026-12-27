@@ -288,6 +288,16 @@ describe('コミット前', () => {
       expect(check().err).toContain('2026-01-01-v2 から 2026-01-01-v1 に戻っています');
     });
 
+    test('相手の文面だけを捨てて改訂日を取り込めば、マージした日の変更として止める', () => {
+      configure({ everyChange: false });
+      copy(BASE, 'こちらの変更');
+      version('2026-01-01-v2');
+      git('add', '-A');
+      expect(check('--staged').err).toContain(`文面を ${TODAY} に変えました`);
+      commit('merge');
+      expect(check().err).toContain(`文面を ${TODAY} に変えました`);
+    });
+
     test('競合の解消で文面が変われば、解消した日の改訂として扱う', () => {
       run(['git', 'merge', '--abort']);
       copy('こちらの文。', 'こちらの変更');
