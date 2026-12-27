@@ -156,7 +156,7 @@ const list = (items: readonly string[]) => items.map((item) => `- ${item}`).join
 const base = mergeBase();
 const problems: string[] = [];
 const added: string[] = [];
-/** 比べる文面が base に無かった文書 */
+/** 比べる文面が base に無いか、読めなかった文書 */
 const uncompared: string[] = [];
 /** 文面が、候補のコミットのどの親とも違うか */
 let writtenByCommit = false;
@@ -245,7 +245,7 @@ if (guideOnly) {
   } else if (!quiet && uncompared.length > 0) {
     console.log('✅ 法的文書に実装の細部はありません');
     console.warn(
-      `⚠ 比べる元の文面が無いので、${base === undefined ? '改訂日と足した文' : '改訂日'}は確かめていません（${uncompared.join('・')}）`,
+      `⚠ 比べる元の文面が無いか読めないので、${base === undefined ? '改訂日と足した文' : '改訂日'}は確かめていません（${uncompared.join('・')}）`,
     );
   } else if (!quiet) {
     console.log('✅ 法的文書に実装の細部は無く、改訂日も文面に合っています');

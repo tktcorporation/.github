@@ -233,9 +233,12 @@ export function addedSentences(base: readonly Prose[], head: readonly Prose[]): 
   return [...new Set(sentences(head))].filter((sentence) => !known.has(sentence));
 }
 
-/** 比べるための文面。空白と行の折り返しだけの違いは残さない */
+/** 比べるための文面。空白と行の折り返しだけの違いは残さない。日本語は語の間に空白が無いので、折り返しごと取り除く */
 export const comparable = (prose: readonly Prose[]) =>
-  normalized(prose.map(({ text }) => text).join('\n'));
+  normalized(prose.map(({ text }) => text).join('\n')).replace(
+    /(?<=\P{ASCII}) | (?=\P{ASCII})/gu,
+    '',
+  );
 
 /** 改訂日か版の正本のソースから、値を読む */
 export const readRevision = (document: LegalDocument, source: string): string | undefined =>
