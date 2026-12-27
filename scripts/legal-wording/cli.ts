@@ -132,16 +132,27 @@ function mergeBase(): string | undefined {
  * コミットを探す。競合の解消や、読む定数を並べた設定の変更で変わることもあるので、どちらも含める。
  */
 function changedOn(document: LegalDocument, head: string, base: string): string {
-  const matches = (ref: string) => comparable(versionAt(ref, document)?.prose ?? []) === head;
+  const proseAt = (ref: string) => comparable(versionAt(ref, document)?.prose ?? []);
+  const published = proseAt(base);
+  /** base の側で改訂された文面を捨てたマージか。改訂していない base を取り込んだだけのマージは数えない */
+  const discards = (from: readonly string[]) => {
+    if (from.length < 2 || !from.some((ref) => proseAt(ref) === published)) return false;
+    const fork = git('merge-base', ...from)?.trim();
+    return !fork || proseAt(fork) !== published;
+  };
   const format = ['--date=format-local:%Y-%m-%d', '--format=%ad %H %P'];
   const range = `${base}..${target}`;
-  const found = git('log', '--full-history', ...format, range, '--', document.path, CONFIG_PATH)
-    ?.split('\n')
+  const paths = [document.path, CONFIG_PATH];
+  const changed = must('log', '--full-history', ...format, range, '--', ...paths)
+    .split('\n')
     .filter(Boolean)
     .map((line) => line.split(' '))
-    .find(([, sha, ...from]) => matches(`${sha}`) && !from.some(matches));
-  // 相手の改訂を捨てたマージは、文面が親の片方と同じなので見つからない。検査する中身の日付で見る
-  return (found ?? must('log', '-1', ...format, target).split(' '))[0] ?? '';
+    .find(
+      ([, sha = '', ...from]) =>
+        proseAt(sha) === head && (from.every((ref) => proseAt(ref) !== head) || discards(from)),
+    );
+  if (!changed?.[0]) throw new Error(`${document.name}の文面を変えたコミットが見つかりません`);
+  return changed[0];
 }
 
 /** スキルの節の本文。見出しが無ければ、スキルを読むよう案内する */
