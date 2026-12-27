@@ -71,10 +71,12 @@ function proseOf(
 ): Prose[] {
   const { line } = node.loc.start;
   const read = (part: Expression) => proseOf(part, constants, within);
-  const joined = (part: Expression) =>
-    read(part)
-      .map(({ text }) => text)
-      .join(' ');
+  /** 文に埋め込む値。配列など、1 つの文にならない値は、表示が決めた形と違うので読まない */
+  const inline = (part: Expression) => {
+    const [only, ...others] = read(part);
+    if (!only || others.length > 0) throw new Unreadable(part);
+    return only.text;
+  };
   switch (node.type) {
     case 'StringLiteral':
     case 'NumericLiteral':
@@ -86,7 +88,7 @@ function proseOf(
       const { quasis, expressions } = node;
       const text = quasis.map(({ value }, at) => {
         const embedded = expressions[at];
-        return value.cooked + (embedded ? joined(embedded) : '');
+        return value.cooked + (embedded ? inline(embedded) : '');
       });
       return [{ line, text: text.join('') }];
     }
@@ -105,9 +107,6 @@ function proseOf(
       return read(node.expression);
     case 'ObjectProperty':
       if (!node.computed) return read(node.value);
-      break;
-    case 'BinaryExpression':
-      if (node.operator === '+') return [{ line, text: joined(node.left) + joined(node.right) }];
       break;
     case 'Identifier': {
       const value = constants.get(node.name);

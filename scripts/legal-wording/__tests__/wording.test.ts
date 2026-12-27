@@ -66,7 +66,7 @@ describe('文面の読み取り', () => {
   test.each([
     ['定数への切り出し', '["取得します", NOTICE]', '["取得します", "開示します"]'],
     ['配列の展開', '["取得します", ...[NOTICE]]', '["取得します", "開示します"]'],
-    ['文中への埋め込み', '[`請求には${NOTICE}。`]', '["請求には" + "開示します" + "。"]'],
+    ['文中への埋め込み', '[`請求には${NOTICE}。`]', '["請求には開示します。"]'],
     ['キーの名前', '[{ storage_type: "a" }]', '[{ "title": "a" }]'],
     ['型と引用符', '[{ a: ["a"] as const }] satisfies readonly S[]', "[{ a: ['a'] }]"],
   ])('%sだけの違いは、同じ文面になる', (_, one, other) => {
@@ -96,6 +96,8 @@ describe('文面の読み取り', () => {
     ['自分への参照', '["a", ...POLICY]', undefined, 'POLICY'],
     ['定数のキー', '[NOTICE.mail]', 'const NOTICE = { mail: "a" };', '行目の NOTICE.mail'],
     ['関数の呼び出し', '["a", contact("b")]', undefined, 'contact("b")'],
+    ['計算', '[`${1 + 2}日`]', undefined, '1 + 2'],
+    ['文に埋め込んだ配列', '[`${NOTICE}`]', 'const NOTICE = ["a", "b"];', '行目の NOTICE'],
     ['条件式', '[open ? "a" : "b"]', undefined, 'open ? "a"'],
     ['空の要素', '["a", , "b"]', undefined, '空の要素'],
     ['文面の無い定数', '[]', undefined, 'POLICY'],

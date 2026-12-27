@@ -17,12 +17,6 @@ export type Expression = At &
         readonly expressions: readonly Expression[];
       }
     | {
-        readonly type: 'BinaryExpression';
-        readonly operator: string;
-        readonly left: Expression;
-        readonly right: Expression;
-      }
-    | {
         readonly type: 'ArrayExpression';
         /** `[a, , b]` の空いた所は null */ readonly elements: readonly (Expression | null)[];
       }
