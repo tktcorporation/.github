@@ -3,6 +3,7 @@
 import { $ } from 'bun';
 import { applyFeedbackObservation } from './pr-feedback-observation.ts';
 import { parseGitHubFeedback } from './pr-feedback-github.ts';
+import type { OutsiderFeedback } from './pr-feedback-github.ts';
 import {
   EXTERNAL_REVIEW_LIMIT,
   acknowledgeFeedback,
@@ -193,6 +194,9 @@ export async function processCloudFeedback(
   observedAt: string;
   comments: string[];
   commentCount: number;
+  /** 対応の対象外の人の指摘。observe のときだけ返す。 */
+  outsiderCount?: number;
+  outsiders?: OutsiderFeedback[];
   verdict: string;
 }> {
   const evidence = requireEvidence(raw);
