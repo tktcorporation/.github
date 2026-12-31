@@ -10,7 +10,9 @@ async function runGuard(command: string): Promise<{ code: number; stderr: string
     const child = Bun.spawn(['bun', join(import.meta.dir, 'pre-bash-guard.ts')], {
       cwd,
       env: { ...process.env, CLAUDE_PROJECT_DIR: cwd },
-      stdin: new Blob([JSON.stringify({ cwd, session_id: 'worktree-guard', tool_input: { command } })]),
+      stdin: new Blob([
+        JSON.stringify({ cwd, session_id: 'worktree-guard', tool_input: { command } }),
+      ]),
       stdout: 'pipe',
       stderr: 'pipe',
     });
