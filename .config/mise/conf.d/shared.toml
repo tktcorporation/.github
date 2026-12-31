@@ -17,8 +17,8 @@ bun = "latest"
 "npm:@antfu/ni" = "latest"
 # AI CLI 群。
 "aqua:anthropics/claude-code" = "latest"
-"npm:@openai/codex" = "latest"
-"npm:@google/gemini-cli" = "latest"
+"aqua:openai/codex" = "latest"
+"aqua:google-antigravity/antigravity-cli" = "latest"
 "npm:chrome-devtools-mcp" = "latest"
 # `.devcontainer/setup-chrome-devtools-mcp.ts` が `playwright install(-deps) chromium`
 # を叩いて chrome-devtools-mcp 用の Chromium を用意する。npm-backed tool は自分の
