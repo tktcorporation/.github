@@ -75,11 +75,16 @@ describe('record-pr-review.ts', () => {
     const third = record(repo, '1');
     expect(third.code).toBe(0);
     expect(third.stdout).toContain('ユーザーに意見を聞いてください');
+    expect(third.stdout).toContain('checkpoint asked --question');
 
     const memo = '3 ラウンドの指摘を示して聞き、「続けて」と答えを得たので、同じ方針で次へ進む。';
     const blocked = record(repo, '1');
     expect(blocked.code).toBe(1);
     expect(blocked.stderr).toContain('ユーザーに意見を聞いてください');
+    const evidence = ['--base', 'origin/main', '--evidence', 'final review.txt'];
+    expect(record(repo, '0', ...evidence).stderr).toContain(
+      '0 --base origin/main --evidence "final review.txt"',
+    );
     for (const mark of ['continue', 'replan'])
       expect(record(repo, 'checkpoint', mark, memo).code).toBe(1);
     expect(record(repo, '0').code).toBe(1);

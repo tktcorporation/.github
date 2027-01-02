@@ -87,23 +87,20 @@ function rejectionText(rejection: CheckpointRejection): string {
   }
 }
 
-/** 止まる理由と、聞く前の見直しが要るときはその案内。 */
+/** 止まる理由と聞き方、答えを得た後の記録のしかた。聞く前の見直しが要るときは、その案内も添える。 */
 const pauseText = (state: DueState): string =>
   `レビューが ${state.totalRounds} ラウンド続いています（指摘件数の推移: ${trendText(state.counts)}）。\n` +
   (state.reason === null
     ? ''
     : `${checkpointReasonText(state.reason, state.counts)}ので、${deliberationGuide}\n`) +
-  askGuide;
+  `${askGuide}\n` +
+  '答えを得たら、次で記録します。\n' +
+  `${command} checkpoint ${ASKED} --question <質問の記録> ${state.reason === null ? '' : '--deliberation <見直しの記録> '}"<メモ>"\n` +
+  noteGuide;
 
-function blockedText(state: DueState, rerun: string): string {
-  const deliberationArg = state.reason === null ? '' : '--deliberation <見直しの記録> ';
-  return (
-    `このラウンドの記録は保留しました。${pauseText(state)}\n` +
-    '答えを得たら、次の順に実行します。\n' +
-    `1. ${command} checkpoint ${ASKED} --question <質問の記録> ${deliberationArg}"<メモ>"\n   ${noteGuide}\n` +
-    `2. ${rerun}`
-  );
-}
+const blockedText = (state: DueState, rerun: string): string =>
+  `このラウンドの記録は保留しました。${pauseText(state)}\n` +
+  `答えを記録した後に、このラウンドを記録し直します。\n${rerun}`;
 
 const [countArg, ...rawArgs] = process.argv.slice(2);
 
@@ -164,7 +161,7 @@ if (status.exitCode === 0 && status.text().trim()) {
 const round = roundFromFlags(Number(countArg), await reviewTargetSha(), flagArgs);
 const verdict = judgeRound(await readEntries(), round);
 if (verdict.kind === 'blocked') {
-  const rerun = `${command} ${[countArg, ...flagArgs].join(' ')}`;
+  const rerun = [command, countArg, ...rawArgs.map((arg) => $.escape(arg))].join(' ');
   console.error(blockedText(verdict.state, rerun));
   process.exit(1);
 }
