@@ -39,7 +39,7 @@ export const QUESTION_FORMAT = `{
 - purpose: それが何のためか。いま何が済み、何が残っているか
 - options: ${MIN_OPTIONS}〜${MAX_OPTIONS} 個。name は進め方（続ける・出す・方針を変える）でなく、選んだ結果が分かる言葉、happens は選ぶと何が起きるか、tradeoff は失うこと・残る危険（利用者への影響を含む）
 - recommendation: option はおすすめの案の name、reason はその理由
-- review: 何ラウンド目か、指摘が何件ずつ出たか、直近の指摘の重さと、直したか残っているかを 1〜2 文で`;
+- review: 何ラウンド目か、指摘が何件ずつ出たか、直近の指摘の重さと、直したか残っているかを 1〜2 文で。残っている指摘は、その中身と直さない理由も書く`;
 
 export type QuestionResult =
   | { ok: true; question: ReviewQuestion }
