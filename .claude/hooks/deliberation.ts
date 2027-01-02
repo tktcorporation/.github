@@ -6,6 +6,7 @@
  * 「前例を出典付きで調べたか」「問題を構造で消す案を検討したか」「案を見せない独立の見直しを
  * 済ませたか」「推奨案が、聞かずに進めてよい条件を満たすか」は形で判定できる。ここではその形だけを
  * 決定的に検査する。質問文はこの記録から作るので、記録と本人に見せる文がずれない。
+ * PR 作成前のレビューのループ（pr-review-loop スキル）で聞くときだけは例外で、本人に送る文を質問の記録（review-question.ts）から作る。
  *
  * 使い方:
  *   bun deliberation.ts check <記録ファイル>    検査だけ行う（問題があれば終了コード 1）
@@ -14,7 +15,7 @@
  * 書き方は .claude/skills/rethink-before-asking/SKILL.md を参照。
  */
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { isObject, readJsonFile, takePathArg, textField } from './json-record.ts';
 
 /** 独立の見直しを何回まで回すか。これで変わらなければ、本人に聞く。 */
 export const MAX_REVIEW_PASSES = 3;
@@ -77,10 +78,6 @@ export interface Deliberation {
 
 export type ParseResult = { ok: true; record: Deliberation } | { ok: false; errors: string[] };
 
-const MIN_TEXT = 10;
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** 説明用に予約されたドメイン（RFC 2606・6761）。実際に読んだページの出典にはならない。 */
 const RESERVED_HOST = /(?:^|\.)(?:example\.(?:com|net|org)|example|test|invalid|localhost)$/u;
 
@@ -136,14 +133,8 @@ export function reviewConverged(passes: ReviewPass[]): boolean {
 
 export function parseDeliberation(input: unknown): ParseResult {
   const errors: string[] = [];
-  const text = (owner: Record<string, unknown>, key: string, where: string): string => {
-    const value = owner[key];
-    if (typeof value !== 'string' || value.trim().length < MIN_TEXT) {
-      errors.push(`${where}.${key} は ${MIN_TEXT} 文字以上の文字列で書いてください`);
-      return '';
-    }
-    return value.trim();
-  };
+  const text = (owner: Record<string, unknown>, key: string, where: string): string =>
+    textField(errors, owner, key, where);
   const flag = (owner: Record<string, unknown>, key: string, where: string): boolean => {
     const value = owner[key];
     if (typeof value !== 'boolean') {
@@ -377,19 +368,9 @@ export type ReadResult =
   | { ok: false; errors: string[] };
 
 export async function readDeliberation(path: string): Promise<ReadResult> {
-  let raw: string;
-  try {
-    raw = await readFile(path, 'utf8');
-  } catch {
-    return { ok: false, errors: [`記録ファイル ${path} を読めません`] };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { ok: false, errors: [`記録ファイル ${path} が JSON として読めません`] };
-  }
-  const result = parseDeliberation(parsed);
+  const json = await readJsonFile(path);
+  if (!json.ok) return json;
+  const result = parseDeliberation(json.value);
   return result.ok ? { ...result, digest: deliberationDigest(result.record) } : result;
 }
 
@@ -405,20 +386,15 @@ export async function takeDeliberationArg(
   | { ok: true; deliberation: { outcome: Outcome; digest: string } | null; rest: string[] }
   | { ok: false; errors: string[] }
 > {
-  const index = args.indexOf(DELIBERATION_FLAG);
-  if (index === -1) return { ok: true, deliberation: null, rest: args };
-  const path = args[index + 1];
-  if (path === undefined)
-    return { ok: false, errors: [`${DELIBERATION_FLAG} の後に記録ファイルを指定してください`] };
-  if (args.indexOf(DELIBERATION_FLAG, index + 1) !== -1) {
-    return { ok: false, errors: [`${DELIBERATION_FLAG} は 1 回だけ指定してください`] };
-  }
-  const result = await readDeliberation(path);
+  const taken = takePathArg(args, DELIBERATION_FLAG);
+  if (!taken.ok) return taken;
+  if (taken.path === null) return { ok: true, deliberation: null, rest: taken.rest };
+  const result = await readDeliberation(taken.path);
   if (!result.ok) return result;
   return {
     ok: true,
     deliberation: { outcome: result.record.outcome, digest: result.digest },
-    rest: [...args.slice(0, index), ...args.slice(index + 2)],
+    rest: taken.rest,
   };
 }
 

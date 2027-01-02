@@ -55,7 +55,6 @@ const round = (sha: string, count = 0): Entry => ({
 });
 const checkpoint = (sha: string): Entry => ({
   kind: 'checkpoint',
-  decision: 'continue',
   sha,
   note: 'note',
 });

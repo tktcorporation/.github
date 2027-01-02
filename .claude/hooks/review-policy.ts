@@ -48,20 +48,13 @@ const REVIEWER_LABELS: Record<Reviewer, string> = {
 };
 export const reviewerLabel = (reviewer: Reviewer): string => REVIEWER_LABELS[reviewer];
 
-/**
- * 振り返りの決定。continue は方針を変えずに続ける、replan は方針を変える、asked は
- * ユーザーに確認して指示を得た。いずれも記録するエージェント自身の申告で、hook は検証しない。
- */
-export const CHECKPOINT_DECISIONS = ['continue', 'replan', 'asked'] as const;
-export type CheckpointDecision = (typeof CHECKPOINT_DECISIONS)[number];
-export const isCheckpointDecision = (value: string): value is CheckpointDecision =>
-  CHECKPOINT_DECISIONS.some((decision) => decision === value);
-/** ユーザーに確認して方針を決めた、という決定。見直しの記録の結論が ask のときに使う。 */
-export const ASKED = 'asked' satisfies CheckpointDecision;
+/** ユーザーに聞いて、進む方向の答えを得たという記録の印。自己申告で、hook は検証しない。 */
+export const ASKED = 'asked';
 
 export type Entry =
   | { kind: 'round'; round: Round }
-  | { kind: 'checkpoint'; decision: CheckpointDecision; sha: string; note: string };
+  /** ユーザーに聞いて答えを得た振り返り。 */
+  | { kind: 'checkpoint'; sha: string; note: string };
 
 /** 記録がレビュー・振り返りの対象にした HEAD の SHA。 */
 export const entrySha = (entry: Entry): string =>
@@ -76,7 +69,7 @@ export const roundsOf = (entries: Entry[]): Round[] =>
 
 // ---- 記録形式 -------------------------------------------------------------
 // 1 行 1 件。ラウンドは "<件数> <sha> [codex] [accepted]"、
-// 振り返りは "checkpoint <decision> <sha> <診断メモ>"（メモは省略されることがある）。
+// 振り返りは "checkpoint asked <sha> <メモ>"（メモは省略されることがある）。
 
 // SHA-1(40桁)・SHA-256(64桁)のどちらでも読めるようにする。
 const SHA = '[0-9a-f]{40}|[0-9a-f]{64}';
@@ -85,9 +78,8 @@ const IGNORED_FLAGS = ['fallback', 'before-feedback'];
 const ROUND_LINE = new RegExp(
   `^(\\d+)\\s+(${SHA})((?:\\s+(?:${[...ROUND_FLAGS, ...IGNORED_FLAGS].join('|')}))*)$`,
 );
-const CHECKPOINT_LINE = new RegExp(
-  `^checkpoint\\s+(${CHECKPOINT_DECISIONS.join('|')})\\s+(${SHA})(?:\\s+(.+))?$`,
-);
+/** 印が asked でない振り返りの行は、ユーザーに聞いた記録ではないので読み飛ばす。 */
+const CHECKPOINT_LINE = new RegExp(`^checkpoint\\s+${ASKED}\\s+(${SHA})(?:\\s+(.+))?$`);
 
 function parseEntry(line: string): Entry | null {
   const text = line.trim();
@@ -97,15 +89,7 @@ function parseEntry(line: string): Entry | null {
     return { kind: 'round', round: roundFromFlags(Number(round[1]), round[2], flags) };
   }
   const checkpoint = text.match(CHECKPOINT_LINE);
-  if (checkpoint && isCheckpointDecision(checkpoint[1])) {
-    return {
-      kind: 'checkpoint',
-      decision: checkpoint[1],
-      sha: checkpoint[2],
-      note: checkpoint[3] ?? '',
-    };
-  }
-  return null;
+  return checkpoint ? { kind: 'checkpoint', sha: checkpoint[1], note: checkpoint[2] ?? '' } : null;
 }
 
 export const parseEntries = (text: string): Entry[] =>
@@ -114,13 +98,13 @@ export const parseEntries = (text: string): Entry[] =>
     .map(parseEntry)
     .filter((entry): entry is Entry => entry !== null);
 
-/** 診断メモは 1 行で持つ。改行や連続する空白は 1 つの空白に畳む。 */
+/** メモは 1 行で持つ。改行や連続する空白は 1 つの空白に畳む。 */
 export const normalizeNote = (note: string): string => note.replace(/\s+/g, ' ').trim();
 
 function formatEntry(entry: Entry): string {
   if (entry.kind === 'checkpoint') {
     const note = normalizeNote(entry.note);
-    const head = `checkpoint ${entry.decision} ${entry.sha}`;
+    const head = `checkpoint ${ASKED} ${entry.sha}`;
     return note ? `${head} ${note}` : head;
   }
   const flags = flagsOf(entry.round).join(' ');
@@ -181,22 +165,23 @@ export function convergenceReason(
 // ---- 振り返り -------------------------------------------------------------
 
 /**
- * 直近の振り返りから数えて、このラウンド数に達したら次の振り返りが済むまで、収束しない
- * ラウンドを記録させない。収束しないレビューループは、エージェント自身が「収束していない」と
- * 気づく前に何ラウンドも回り続けるため、気づきに頼らず一定間隔で必ず立ち止まらせる。
+ * 直近の振り返りから数えて、このラウンド数だけ収束しなかったら、止まってユーザーに意見を聞く。
+ * 答えを得た記録があるまで、次のラウンドを記録させない。続けるか、出すか、方針を変えるかは
+ * かかる時間と残る指摘の釣り合いで決まり、エージェントの判断に任せると何ラウンドも回り続けるため、
+ * 件数が減っていても聞く。聞く間隔を変えるときは、この値だけを変える。
  */
 export const CHECKPOINT_INTERVAL = 3;
 /**
- * 直近の収束より後のラウンドがこの数に達したら、指摘件数の傾向に関係なく、振り返りで方針を変えずに
- * 続けること（continue）を認めず、見直し（rethink-before-asking）を必須にする。件数は確率的に
+ * 直近の収束より後のラウンドがこの数に達したら、指摘件数の傾向に関係なく、ユーザーに
+ * 聞く前の見直し（rethink-before-asking）を必須にする。件数は確率的に
  * 減ることがあり、レビューが長引いた事実そのものが、構造の見直しを促す十分な合図になる。
  * 振り返り間隔の整数倍にするので、この閾値に達した以降の振り返りは、すべて見直しが必須になる。
  */
 export const LONG_REVIEW_ROUNDS = CHECKPOINT_INTERVAL * 2;
-/** 診断メモの最小文字数。指摘の分類・構造的原因・他の解決策の検討を 1 文は書かせる。 */
+/** メモの最小文字数。ユーザーに聞いたことと、返ってきた答えを 1 文は書かせる。 */
 export const MIN_NOTE_LENGTH = 30;
 
-/** 通常の続行を止めて、再計画またはユーザー確認が必要になる理由。 */
+/** ユーザーに聞く前に、設計からの見直しが必要になる理由。 */
 export type CheckpointReason = { kind: 'stalled' } | { kind: 'long'; totalRounds: number };
 
 interface Progress {
@@ -206,7 +191,7 @@ interface Progress {
   totalRounds: number;
 }
 export type ClearState = Progress & { status: 'clear' };
-/** 振り返りが済むまで、収束しないラウンドを記録できない。 */
+/** ユーザーに聞いた記録があるまで、次のラウンドを記録できない。 */
 export type DueState = Progress & { status: 'due'; reason: CheckpointReason | null };
 export type CheckpointState = ClearState | DueState;
 
@@ -251,7 +236,7 @@ export function checkpointState(allEntries: Entry[]): CheckpointState {
   const counts = window.map((round) => round.count);
   const totalRounds = roundsOf(entries).length;
   if (window.length < CHECKPOINT_INTERVAL) return { status: 'clear', counts, totalRounds };
-  // 長期化したレビューは、件数が停滞しているかに関係なく、方針を変えずに続けることを認めない。
+  // 長期化したレビューは、件数が停滞しているかに関係なく、聞く前の見直しを求める。
   const reason: CheckpointReason | null =
     totalRounds >= LONG_REVIEW_ROUNDS
       ? { kind: 'long', totalRounds }
@@ -266,33 +251,32 @@ export function checkpointState(allEntries: Entry[]): CheckpointState {
 export type RoundVerdict =
   /** 記録してよい。entries は追記後の全記録、next は追記後の振り返りの状態。 */
   | { kind: 'record'; entries: Entry[]; convergence: Convergence; next: CheckpointState }
-  /** 振り返りが済むまで記録できない。 */
+  /** ユーザーに聞いた記録があるまで記録できない。 */
   | { kind: 'blocked'; state: DueState };
 
 /**
- * 収束するラウンドは止めない。止めるのは、振り返りをせずに収束しないループを続けることだけ。
- * ブロックしたラウンドは記録しないので、呼び出し側は振り返りの後に同じラウンドを記録し直す。
- * 保留したラウンドは次の窓の最初のラウンドになり、その傾向は次の振り返りで判定する。
- * 振り返りが判定するのは、記録済みの窓のラウンドだけである。
+ * 聞く回数に達していたら、0 件や accepted のラウンドも含めて止める。0 件だけ通すと、止められた後の
+ * ラウンドを記録せずに回し続け、0 件が出たところで聞かずに収束させられる。
+ * ブロックしたラウンドは記録しないので、呼び出し側は聞いた後に同じラウンドを記録し直す。
  */
 export function judgeRound(entries: Entry[], round: Round): RoundVerdict {
+  const before = checkpointState(entries);
+  if (before.status === 'due') return { kind: 'blocked', state: before };
   const appended: Entry[] = [...entries, { kind: 'round', round }];
   const convergence = judgeConvergence(roundsOf(appended), round.sha);
-  const before = checkpointState(entries);
-  if (before.status === 'due' && convergence.kind !== 'converged') {
-    return { kind: 'blocked', state: before };
-  }
   return { kind: 'record', entries: appended, convergence, next: checkpointState(appended) };
 }
 
 export type CheckpointRejection =
   | { kind: 'not_due'; counts: number[] }
-  /** 停滞・長期化しているのに、方針を変えずに続けようとした。 */
-  | { kind: 'must_rethink'; reason: CheckpointReason; counts: number[] }
-  /** ユーザーに聞く前、または停滞・長期化で方針を変える前に、見直しの記録が要る。 */
-  | { kind: 'needs_deliberation'; decision: CheckpointDecision }
-  /** 見直しの記録の結論（聞く・進める）と、記録しようとした決定が合わない。 */
-  | { kind: 'outcome_mismatch'; outcome: DeliberationOutcome; decision: CheckpointDecision }
+  /** 何を決めるか・選ぶと何が起きるかを書いた質問の記録が無い。 */
+  | { kind: 'needs_question' }
+  /** 前の振り返りで使った質問の記録を、もう一度使おうとした。 */
+  | { kind: 'reused_question' }
+  /** 停滞・長期化したときは、聞く前に見直しの記録が要る。 */
+  | { kind: 'needs_deliberation'; reason: CheckpointReason; counts: number[] }
+  /** 見直しの記録の結論が、ユーザーに聞かずに進める（proceed）になっている。 */
+  | { kind: 'must_ask' }
   /** 前の振り返りで使った見直しの記録を、もう一度使おうとした。 */
   | { kind: 'reused_deliberation' }
   | { kind: 'note_too_short' };
@@ -322,19 +306,27 @@ export const usesDeliberation = (note: string, ref: DeliberationRef): boolean =>
     (match) => match[1] === ref.digest,
   );
 
+/** 検査を通った質問の記録（review-question.ts）の指紋を、振り返りのメモの先頭に残す印。 */
+export const questionTag = (digest: string): string => `[質問 ${digest}]`;
+
+/** 振り返りの記録に添える、検査を通った記録。 */
+export interface AskEvidence {
+  /** 質問の記録の指紋。無ければ null。 */
+  question: string | null;
+  deliberation?: DeliberationRef | null;
+}
+
 /**
- * 停滞・長期化（reason あり）では、方針を変えずに続ける continue を受理しない。その代わり、
- * 見直しを済ませたうえで、ユーザーに聞いた（asked）か、聞かずに進めてよい条件を満たす推奨案へ
- * 方針を変えた（replan）かを記録する。どちらにするかは見直しの記録の結論に従う。
- * asked は、振り返りの時期や理由に関係なく、見直しの記録を要する。選択肢を出す前に作業側で
- * 前例と設計を見直しておく、という本人の方針（TKT-313）を、記録の形で確かめるため。
+ * レビューが続いたときに先へ進む記録は、ユーザーに聞いて答えを得たことだけを受理する。
+ * 見直し（rethink-before-asking）の結論が「聞かずに進めてよい」でも、ここでは聞く。
+ * 質問の記録は毎回求める。件数が減っているときの質問も、決めることと選んだ結果が無ければ答えられないため。
+ * 停滞・長期化（reason あり）では、質問に出す案を作業側で見直してから聞くよう、見直しの記録も求める。
  */
 export function judgeCheckpoint(
   entries: Entry[],
-  decision: CheckpointDecision,
   note: string,
   sha: string,
-  deliberation: DeliberationRef | null = null,
+  { question, deliberation = null }: AskEvidence,
   /** 使い回しを調べる記録。レビュー範囲で絞る前の全記録を渡す（rebase などで範囲から外れた振り返りも含める）。 */
   history: Entry[] = entries,
 ): CheckpointVerdict {
@@ -342,39 +334,29 @@ export function judgeCheckpoint(
   if (state.status === 'clear') {
     return { kind: 'reject', rejection: { kind: 'not_due', counts: state.counts } };
   }
-  if (state.reason !== null && decision === 'continue') {
+  const usedNotes = history.flatMap((entry) => (entry.kind === 'checkpoint' ? [entry.note] : []));
+  if (state.reason !== null && deliberation === null) {
     return {
       kind: 'reject',
-      rejection: { kind: 'must_rethink', reason: state.reason, counts: state.counts },
+      rejection: { kind: 'needs_deliberation', reason: state.reason, counts: state.counts },
     };
   }
-  const needsDeliberation = decision === ASKED || (state.reason !== null && decision === 'replan');
-  if (needsDeliberation && deliberation === null) {
-    return { kind: 'reject', rejection: { kind: 'needs_deliberation', decision } };
-  }
-  // 記録を渡したなら、定期の振り返りでも結論に従わせる。ask の記録で replan を選ぶと、
-  // 要件を緩める案などを聞かずに進められてしまうため。
   if (deliberation !== null) {
-    const expected: CheckpointDecision = deliberation.outcome === 'ask' ? ASKED : 'replan';
-    if (decision !== expected) {
-      return {
-        kind: 'reject',
-        rejection: { kind: 'outcome_mismatch', outcome: deliberation.outcome, decision },
-      };
-    }
-    if (
-      history.some(
-        (entry) => entry.kind === 'checkpoint' && usesDeliberation(entry.note, deliberation),
-      )
-    ) {
+    if (deliberation.outcome !== 'ask') return { kind: 'reject', rejection: { kind: 'must_ask' } };
+    if (usedNotes.some((used) => usesDeliberation(used, deliberation))) {
       return { kind: 'reject', rejection: { kind: 'reused_deliberation' } };
     }
+  }
+  if (question === null) return { kind: 'reject', rejection: { kind: 'needs_question' } };
+  const tag = questionTag(question);
+  if (usedNotes.some((used) => used.includes(tag))) {
+    return { kind: 'reject', rejection: { kind: 'reused_question' } };
   }
   const text = normalizeNote(note);
   if (text.length < MIN_NOTE_LENGTH) {
     return { kind: 'reject', rejection: { kind: 'note_too_short' } };
   }
-  const recorded = deliberation === null ? text : `${deliberationTag(deliberation)} ${text}`;
-  const entry: Entry = { kind: 'checkpoint', decision, sha, note: recorded };
+  const tags = deliberation === null ? [tag] : [deliberationTag(deliberation), tag];
+  const entry: Entry = { kind: 'checkpoint', sha, note: [...tags, text].join(' ') };
   return { kind: 'accept', entries: [...entries, entry], entry };
 }

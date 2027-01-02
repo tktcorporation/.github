@@ -7,6 +7,7 @@ import { fakeGitHubCheckout, neutralEnv } from './fake-github-checkout.ts';
 import type { FakeGitHubCheckout } from './fake-github-checkout.ts';
 import { readRounds } from './review-count.ts';
 import { readReviewEvidence } from './review-evidence.ts';
+import { nameOnlyQuestion, validQuestion } from './review-question-fixture.ts';
 
 const script = join(import.meta.dir, 'record-pr-review.ts');
 
@@ -65,6 +66,42 @@ describe('record-pr-review.ts', () => {
     const repo = await fakeGitHubCheckout(root);
     expect(record(repo, '0').stdout).toContain('あと 1 ラウンド');
     expect(ledger(repo)).toEqual([]);
+  });
+
+  test('3 ラウンドまでは記録でき、次は件数に関係なく、ユーザーに聞いた記録まで止まる', async () => {
+    const repo = await fakeGitHubCheckout(root);
+    expect(record(repo, '3').code).toBe(0);
+    expect(record(repo, '2').code).toBe(0);
+    const third = record(repo, '1');
+    expect(third.code).toBe(0);
+    expect(third.stdout).toContain('ユーザーに意見を聞いてください');
+
+    const memo = '3 ラウンドの指摘を示して聞き、「続けて」と答えを得たので、同じ方針で次へ進む。';
+    const blocked = record(repo, '1');
+    expect(blocked.code).toBe(1);
+    expect(blocked.stderr).toContain('ユーザーに意見を聞いてください');
+    for (const mark of ['continue', 'replan'])
+      expect(record(repo, 'checkpoint', mark, memo).code).toBe(1);
+    expect(record(repo, '0').code).toBe(1);
+    expect(ledger(repo)).toEqual([]);
+    expect(await readRounds({ cwd: repo.cwd })).toHaveLength(3);
+
+    const noQuestion = record(repo, 'checkpoint', 'asked', memo);
+    expect(noQuestion.code).toBe(1);
+    expect(noQuestion.stderr).toContain('質問の記録（--question');
+
+    const question = join(root, 'question.json');
+    const asked = ['checkpoint', 'asked', '--question', question, memo];
+    await writeFile(question, JSON.stringify(nameOnlyQuestion));
+    const nameOnly = record(repo, ...asked);
+    expect(nameOnly.code).toBe(1);
+    expect(nameOnly.stderr).toContain('記録.decision');
+    expect(nameOnly.stderr).toContain('options[0].happens');
+    expect(record(repo, '0').code).toBe(1);
+
+    await writeFile(question, JSON.stringify(validQuestion));
+    expect(record(repo, ...asked).code).toBe(0);
+    expect(record(repo, '0').stdout).toContain('証跡を記録');
   });
 
   test('知らないフラグを渡すと記録しない', async () => {
