@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  ASKED,
   CHECKPOINT_INTERVAL,
   LONG_REVIEW_ROUNDS,
   checkpointState,
@@ -13,11 +12,11 @@ import {
   reviewerLabel,
   roundFromFlags,
 } from './review-policy.ts';
-import type { Entry, Round } from './review-policy.ts';
+import type { DeliberationRef, Entry, Round } from './review-policy.ts';
 
 const sha = 'a'.repeat(40);
 const head = 'b'.repeat(40);
-const note = '指摘は文書の整合性 2 種類に分類でき、共通の構造的原因は無いと判断した。';
+const note = '3 ラウンドの指摘を示して聞き、「続けて」と答えを得たので、同じ方針で次へ進む。';
 const roundOf = (count: number, overrides: Partial<Round> = {}): Round => ({
   count,
   sha,
@@ -29,12 +28,21 @@ const round = (count: number, accepted = false): Entry => ({
   kind: 'round',
   round: roundOf(count, { accepted }),
 });
+/** 質問の記録を添えた振り返りの判定。 */
+const judgeAsked = (
+  entries: Entry[],
+  text = note,
+  deliberation: DeliberationRef | null = null,
+  history?: Entry[],
+  question: string | null = 'abcdef0123456789',
+) => judgeCheckpoint(entries, text, head, { question, deliberation }, history);
+const questionMark = '[質問 abcdef0123456789]';
 const rounds = (...counts: number[]): Entry[] => counts.map((count) => round(count));
 const other = (count: number, accepted = false): Entry => ({
   kind: 'round',
   round: roundOf(count, { reviewer: 'other', accepted }),
 });
-const checkpoint: Entry = { kind: 'checkpoint', decision: ASKED, sha, note: '診断メモ' };
+const checkpoint: Entry = { kind: 'checkpoint', sha, note: '答えのメモ' };
 
 describe('checkpointState', () => {
   test(`${CHECKPOINT_INTERVAL} ラウンドに満たなければ振り返りは要らない`, () => {
@@ -49,7 +57,7 @@ describe('checkpointState', () => {
     expect(checkpointState(rounds(3, 2, 2))).toMatchObject({ reason: { kind: 'stalled' } });
   });
 
-  test('件数が下がり続けていれば、確認は必須にならない', () => {
+  test('件数が下がり続けていても止まり、聞く前の見直しだけを省く', () => {
     expect(checkpointState(rounds(8, 6, 4))).toMatchObject({ status: 'due', reason: null });
   });
 
@@ -98,7 +106,7 @@ describe('checkpointState', () => {
     expect(state).toEqual({ status: 'clear', counts: [4], totalRounds: 4 });
   });
 
-  test(`ラウンドが ${LONG_REVIEW_ROUNDS} に達したら、件数が下がっていても確認を必須にする`, () => {
+  test(`ラウンドが ${LONG_REVIEW_ROUNDS} に達したら、件数が下がっていても聞く前の見直しを必須にする`, () => {
     const state = checkpointState([...rounds(9, 7, 5), checkpoint, ...rounds(4, 3, 1)]);
     expect(state).toMatchObject({
       status: 'due',
@@ -111,7 +119,7 @@ describe('checkpointState', () => {
     expect(state).toMatchObject({ reason: { kind: 'long' } });
   });
 
-  test(`ラウンドが ${LONG_REVIEW_ROUNDS} に満たない間は、下がっている限り確認を求めない`, () => {
+  test(`ラウンドが ${LONG_REVIEW_ROUNDS} に満たない間は、下がっている限り聞く前の見直しを求めない`, () => {
     expect(checkpointState(rounds(9, 7, 5))).toMatchObject({ reason: null });
   });
 });
@@ -158,7 +166,7 @@ describe('judgeConvergence', () => {
 });
 
 describe('judgeRound', () => {
-  test('振り返りが済むまで、収束しないラウンドは記録できない', () => {
+  test('件数が下がっていても、ユーザーに聞くまで、次のラウンドは記録できない', () => {
     const verdict = judgeRound(rounds(8, 6, 4), roundOf(3));
     expect(verdict).toEqual({
       kind: 'blocked',
@@ -188,27 +196,29 @@ describe('judgeRound', () => {
     });
   });
 
-  test('振り返りが必要でも、収束するラウンドは止めない', () => {
-    const verdict = judgeRound(rounds(3, 3, 3), roundOf(0, { sha: head }));
-    expect(verdict).toMatchObject({ kind: 'record', convergence: { kind: 'converged' } });
+  test('0 件や accepted のラウンドも、ユーザーに聞くまで記録できない', () => {
+    expect(judgeRound(rounds(3, 2, 1), roundOf(0)).kind).toBe('blocked');
+    expect(judgeRound(rounds(2, 2, 2), roundOf(2, { accepted: true })).kind).toBe('blocked');
   });
 
-  test('accepted のラウンドも、収束するので止めない', () => {
-    const verdict = judgeRound(rounds(2, 2, 2), roundOf(2, { sha: head, accepted: true }));
-    expect(verdict).toMatchObject({ kind: 'record', convergence: { kind: 'converged' } });
+  test('聞く回数にちょうど達したラウンドが 0 件なら、聞かずに収束する', () => {
+    expect(judgeRound(rounds(3, 1), roundOf(0))).toMatchObject({
+      kind: 'record',
+      convergence: { kind: 'converged' },
+    });
   });
 
-  test('振り返りを記録した後は、同じラウンドを記録できる', () => {
-    const entries = rounds(8, 6, 4);
-    const accepted = judgeCheckpoint(entries, 'continue', note, head);
-    if (accepted.kind !== 'accept') throw new Error('振り返りが受理されなかった');
-    expect(judgeRound(accepted.entries, roundOf(3)).kind).toBe('record');
+  test('聞いた記録の後は、同じラウンドを記録でき、また間隔分のラウンドで止まる', () => {
+    const asked = judgeAsked(rounds(8, 6, 4));
+    if (asked.kind !== 'accept') throw new Error('聞いた記録が受理されなかった');
+    expect(judgeRound(asked.entries, roundOf(3)).kind).toBe('record');
+    expect(judgeRound([...asked.entries, ...rounds(3, 2, 1)], roundOf(1)).kind).toBe('blocked');
   });
 });
 
 describe('judgeCheckpoint', () => {
-  test('振り返りの時期でなければ拒否する', () => {
-    expect(judgeCheckpoint(rounds(5, 8), 'continue', note, head)).toMatchObject({
+  test('聞く回数に達していなければ拒否する', () => {
+    expect(judgeAsked(rounds(5, 8))).toMatchObject({
       kind: 'reject',
       rejection: { kind: 'not_due' },
     });
@@ -216,110 +226,104 @@ describe('judgeCheckpoint', () => {
 
   const ask = { outcome: 'ask', digest: '1111111111111111' } as const;
   const proceed = { outcome: 'proceed', digest: '2222222222222222' } as const;
+  const long = [...rounds(9, 7, 5), checkpoint, ...rounds(4, 3, 1)];
 
-  test('停滞時は方針を変えずに続ける continue を受理しない', () => {
-    expect(judgeCheckpoint(rounds(5, 8, 6), 'continue', note, head, ask)).toMatchObject({
-      rejection: { kind: 'must_rethink', reason: { kind: 'stalled' } },
-    });
+  test('件数が下がっていれば、質問の記録だけで受理する', () => {
+    expect(judgeAsked(rounds(8, 6, 4)).kind).toBe('accept');
+    expect(judgeAsked(rounds(8, 6, 4), note, ask).kind).toBe('accept');
   });
 
-  test('停滞時の asked と replan は見直しの記録が無ければ受理しない', () => {
-    expect(judgeCheckpoint(rounds(5, 8, 6), ASKED, note, head)).toMatchObject({
-      rejection: { kind: 'needs_deliberation', decision: ASKED },
-    });
-    expect(judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head)).toMatchObject({
-      rejection: { kind: 'needs_deliberation', decision: 'replan' },
-    });
+  test('質問の記録が無ければ、件数が下がっていても受理しない', () => {
+    for (const entries of [rounds(8, 6, 4), rounds(5, 8, 6), long]) {
+      expect(judgeAsked(entries, note, ask, undefined, null)).toMatchObject({
+        rejection: { kind: 'needs_question' },
+      });
+    }
   });
 
-  test('停滞時は見直しの結論に従う: ask なら asked、proceed なら replan だけを受理する', () => {
-    expect(judgeCheckpoint(rounds(5, 8, 6), ASKED, note, head, ask).kind).toBe('accept');
-    expect(judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head, proceed).kind).toBe('accept');
-    expect(judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head, ask)).toMatchObject({
-      rejection: { kind: 'outcome_mismatch', outcome: 'ask' },
-    });
-    expect(judgeCheckpoint(rounds(5, 8, 6), ASKED, note, head, proceed)).toMatchObject({
-      rejection: { kind: 'outcome_mismatch', outcome: 'proceed' },
-    });
+  test('前の振り返りで使った質問の記録は、範囲から外れた分も含めて使い回しとして拒否する', () => {
+    const first = judgeAsked(rounds(8, 6, 4));
+    if (first.kind !== 'accept') throw new Error('expected accept');
+    const reused = { rejection: { kind: 'reused_question' } };
+    expect(judgeAsked([...first.entries, ...rounds(3, 2, 1)], note, ask)).toMatchObject(reused);
+    expect(judgeAsked(rounds(8, 6, 4), note, null, first.entries)).toMatchObject(reused);
   });
 
-  test('長期化時も continue を拒否し、見直しの結論で replan を受理する', () => {
-    const entries = [...rounds(9, 7, 5), checkpoint, ...rounds(4, 3, 3)];
-    expect(judgeCheckpoint(entries, 'continue', note, head)).toMatchObject({
-      rejection: { kind: 'must_rethink', reason: { kind: 'long' } },
+  test('停滞・長期化では、見直しの記録が無ければ受理しない', () => {
+    expect(judgeAsked(rounds(5, 8, 6))).toMatchObject({
+      rejection: { kind: 'needs_deliberation', reason: { kind: 'stalled' } },
     });
-    expect(judgeCheckpoint(entries, 'replan', note, head, proceed).kind).toBe('accept');
+    expect(judgeAsked(long)).toMatchObject({
+      rejection: { kind: 'needs_deliberation', reason: { kind: 'long' } },
+    });
+    expect(judgeAsked(rounds(5, 8, 6), note, ask).kind).toBe('accept');
+    expect(judgeAsked(long, note, ask).kind).toBe('accept');
   });
 
-  test('定期の振り返りでも asked は見直しの記録を要し、replan と continue は要らない', () => {
-    expect(judgeCheckpoint(rounds(8, 6, 4), ASKED, note, head)).toMatchObject({
-      rejection: { kind: 'needs_deliberation' },
-    });
-    expect(judgeCheckpoint(rounds(8, 6, 4), ASKED, note, head, ask).kind).toBe('accept');
-    expect(judgeCheckpoint(rounds(8, 6, 4), 'replan', note, head).kind).toBe('accept');
-    expect(judgeCheckpoint(rounds(8, 6, 4), 'continue', note, head).kind).toBe('accept');
-  });
-
-  test('記録を渡したら、定期の振り返りでも結論と決定が合わなければ受理しない', () => {
-    expect(judgeCheckpoint(rounds(8, 6, 4), 'replan', note, head, ask)).toMatchObject({
-      rejection: { kind: 'outcome_mismatch', outcome: 'ask', decision: 'replan' },
-    });
-    expect(judgeCheckpoint(rounds(8, 6, 4), 'continue', note, head, proceed)).toMatchObject({
-      rejection: { kind: 'outcome_mismatch', outcome: 'proceed', decision: 'continue' },
-    });
+  test('見直しの結論が「聞かずに進める」でも、ユーザーに聞かずに先へは進めない', () => {
+    for (const entries of [rounds(8, 6, 4), rounds(5, 8, 6), long]) {
+      expect(judgeAsked(entries, note, proceed)).toMatchObject({
+        rejection: { kind: 'must_ask' },
+      });
+    }
   });
 
   test('記録の結論と指紋をメモの先頭に残し、同じ記録の使い回しを拒否する', () => {
-    const first = judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head, proceed);
+    const first = judgeAsked(rounds(5, 8, 6), note, ask);
     if (first.kind !== 'accept') throw new Error('expected accept');
-    expect(first.entry).toMatchObject({ note: `[見直し proceed ${proceed.digest}] ${note}` });
+    expect(first.entry).toMatchObject({
+      note: `[見直し ask ${ask.digest}] ${questionMark} ${note}`,
+    });
     const parsed = parseEntries(formatEntries(first.entries));
     expect(parsed.at(-1)).toEqual(first.entry);
     const later = [...first.entries, ...rounds(7, 7, 7)];
-    expect(judgeCheckpoint(later, 'replan', note, head, proceed)).toMatchObject({
+    expect(judgeAsked(later, note, ask)).toMatchObject({
       rejection: { kind: 'reused_deliberation' },
     });
     expect(
-      judgeCheckpoint(later, 'replan', note, head, {
-        outcome: 'proceed',
-        digest: '3333333333333333',
-      }).kind,
+      judgeAsked(
+        later,
+        note,
+        { outcome: 'ask', digest: '3333333333333333' },
+        undefined,
+        '9999999999999999',
+      ).kind,
     ).toBe('accept');
   });
 
   test('レビュー範囲から外れた振り返りで使った記録も、使い回しとして拒否する', () => {
-    const first = judgeCheckpoint(rounds(5, 8, 6), 'replan', note, head, proceed);
+    const first = judgeAsked(rounds(5, 8, 6), note, ask);
     if (first.kind !== 'accept') throw new Error('expected accept');
     // rebase などで前の振り返りが範囲から外れ、範囲内の記録には残っていない状況。
     const inRange = rounds(5, 8, 6);
-    expect(judgeCheckpoint(inRange, 'replan', note, head, proceed, first.entries)).toMatchObject({
+    expect(judgeAsked(inRange, note, ask, first.entries)).toMatchObject({
       rejection: { kind: 'reused_deliberation' },
     });
-    expect(judgeCheckpoint(inRange, 'replan', note, head, proceed).kind).toBe('accept');
+    expect(judgeAsked(inRange, note, ask).kind).toBe('accept');
   });
 
-  test('診断メモは 30 文字から受理し、29 文字は拒否する', () => {
-    expect(judgeCheckpoint(rounds(8, 6, 4), 'continue', 'あ'.repeat(29), head)).toMatchObject({
+  test('メモは 30 文字から受理し、29 文字は拒否する', () => {
+    expect(judgeAsked(rounds(8, 6, 4), 'あ'.repeat(29))).toMatchObject({
       rejection: { kind: 'note_too_short' },
     });
-    expect(judgeCheckpoint(rounds(8, 6, 4), 'continue', 'あ'.repeat(30), head).kind).toBe('accept');
+    expect(judgeAsked(rounds(8, 6, 4), 'あ'.repeat(30)).kind).toBe('accept');
   });
 
   test('メモの前後の空白は取り除く', () => {
-    const verdict = judgeCheckpoint(rounds(8, 6, 4), 'continue', `  ${note}\n`, head);
+    const verdict = judgeAsked(rounds(8, 6, 4), `  ${note}\n`);
     expect(verdict).toMatchObject({ kind: 'accept' });
-    if (verdict.kind === 'accept') expect(verdict.entries.at(-1)).toMatchObject({ note });
+    if (verdict.kind === 'accept')
+      expect(verdict.entries.at(-1)).toMatchObject({ note: `${questionMark} ${note}` });
   });
 
   test('受理した振り返りは、畳んだメモと HEAD の SHA を持つ', () => {
-    const verdict = judgeCheckpoint(rounds(8, 6, 4), 'replan', `分類:\n${note}`, head);
+    const verdict = judgeAsked(rounds(8, 6, 4), `分類:\n${note}`);
     expect(verdict).toMatchObject({ kind: 'accept' });
     if (verdict.kind === 'accept') {
       expect(verdict.entries.at(-1)).toEqual({
         kind: 'checkpoint',
-        decision: 'replan',
         sha: head,
-        note: `分類: ${note}`,
+        note: `${questionMark} 分類: ${note}`,
       });
     }
   });
@@ -330,14 +334,14 @@ describe('記録形式', () => {
     const entries: Entry[] = [
       round(5),
       { kind: 'round', round: roundOf(2, { reviewer: 'other', accepted: true }) },
-      { kind: 'checkpoint', decision: 'replan', sha, note },
+      { kind: 'checkpoint', sha, note },
     ];
     expect(parseEntries(formatEntries(entries))).toEqual(entries);
   });
 
   test('メモの無い振り返り行も読める', () => {
     expect(parseEntries(`checkpoint asked ${sha}\n`)).toEqual([
-      { kind: 'checkpoint', decision: 'asked', sha, note: '' },
+      { kind: 'checkpoint', sha, note: '' },
     ]);
   });
 
@@ -363,12 +367,13 @@ describe('記録形式', () => {
     const long = 'c'.repeat(64);
     expect(parseEntries(`3 ${long} codex\ncheckpoint asked ${long} ${note}\n`)).toEqual([
       { kind: 'round', round: roundOf(3, { sha: long }) },
-      { kind: 'checkpoint', decision: 'asked', sha: long, note },
+      { kind: 'checkpoint', sha: long, note },
     ]);
   });
 
-  test('未知の決定を持つ行は読み飛ばす', () => {
-    expect(parseEntries(`checkpoint skip ${sha} ${note}\n`)).toEqual([]);
+  test('ユーザーに聞いた印の無い振り返りの行は、聞いた記録として数えない', () => {
+    const line = (mark: string) => `checkpoint ${mark} ${sha} ${note}\n`;
+    expect(parseEntries(line('continue') + line('replan') + line('skip'))).toEqual([]);
   });
 });
 
